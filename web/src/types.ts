@@ -71,6 +71,21 @@ export interface VersionInfo {
   at: string;
   summary: string;
   ok: boolean;
+  /** How it was made. Absent on versions built before this was recorded. */
+  source?: 'first' | 'comment' | 'chat' | 'edit' | 'plan' | 'research' | 'copy' | 'restore';
+  /** The comment that asked for it (source "comment"). */
+  pin_id?: string;
+  part?: string;
+  /** The version restored (source "restore"). */
+  from?: number;
+}
+
+/** Something that happened to the history without making a version. */
+export interface HistoryEvent {
+  kind: 'undo';
+  at: string;
+  from: number;
+  to: number;
 }
 
 export type ProjectKind = 'ship' | 'crew';
@@ -195,6 +210,7 @@ export interface Project {
   version: number;
   spec: ProjectSpec;
   versions: VersionInfo[];
+  events?: HistoryEvent[];
   model_url: string | null;
   parts: Part[];
   build_report: BuildReport;

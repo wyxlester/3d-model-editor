@@ -22,12 +22,20 @@ export interface PickResult {
 
 interface ControlsLike { target: THREE.Vector3; update(): void; autoRotate: boolean; autoRotateSpeed: number }
 
-function CameraRig({ view, bounds, nonce }: { view: ViewName; bounds: Bounds | null; nonce: number }) {
+/**
+ * Frames the model. With `hold` set (a key naming what is on screen), the camera is framed once and then
+ * left alone: a new version of the same model never moves it; only a view button or another key does.
+ */
+function CameraRig({ view, bounds, nonce, hold }: { view: ViewName; bounds: Bounds | null; nonce: number; hold?: string }) {
+  const framed = useRef('');
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const controls = useThree((s) => s.controls) as unknown as ControlsLike | null;
   const size = useThree((s) => s.size);
   useEffect(() => {
     if (!bounds) return;
+    const sig = `${hold}|${view}|${nonce}|${!!controls}`;
+    if (hold !== undefined && framed.current === sig) return;
+    framed.current = sig;
     const { position, target } = cameraFor(view, bounds, camera.fov, size.width / Math.max(1, size.height));
     camera.position.set(...position);
     const d = camera.position.distanceTo(new THREE.Vector3(...target));
@@ -44,7 +52,7 @@ function CameraRig({ view, bounds, nonce }: { view: ViewName; bounds: Bounds | n
     }
     // size is deliberately not a dependency: resizing should not reset the user's camera.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, bounds, nonce, controls]);
+  }, [view, bounds, nonce, controls, hold]);
   return null;
 }
 
@@ -182,7 +190,7 @@ function ShipModel(p: ShipModelProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const footprint = useMemo(() => hullFootprint(root, p.partPaths), [root, partsKey]);
 
-  // Highlight: selected part strongly, hovered part (while placing a comment) lightly.
+  // Highlight: the hovered part (while placing a comment) is tinted; the selected part is outlined below.
   useEffect(() => {
     forEachStdMaterial(root, (m) => {
       if (m.userData.baseEmissive === undefined) {
@@ -199,8 +207,25 @@ function ShipModel(p: ShipModelProps) {
       for (const n of ownNodes(o, p.partPaths)) stdMaterialsOf(n, (m) => { m.emissive.set('#5B9BFF'); m.emissiveIntensity = k; });
     };
     tint(p.pickMode ? hover : null, 0.25);
-    tint(p.selectedPart, 0.55);
-  }, [root, p.selectedPart, hover, p.pickMode, p.partPaths]);
+  }, [root, hover, p.pickMode, p.partPaths]);
+
+  // Selected part: a yellow outline, so its own colour stays visible.
+  useEffect(() => {
+    const o = p.selectedPart ? root.getObjectByName(p.selectedPart) : null;
+    if (!o) return;
+    const material = new THREE.LineBasicMaterial({ color: '#FFD24A', transparent: true, opacity: 0.9, depthTest: false });
+    const lines = ownNodes(o, p.partPaths).filter((n) => (n as THREE.Mesh).isMesh).map((n) => {
+      const line = new THREE.LineSegments(new THREE.EdgesGeometry((n as THREE.Mesh).geometry, 30), material);
+      line.renderOrder = 3;
+      line.raycast = () => {};
+      n.add(line);
+      return line;
+    });
+    return () => {
+      for (const l of lines) { l.removeFromParent(); l.geometry.dispose(); }
+      material.dispose();
+    };
+  }, [root, p.selectedPart, p.partPaths]);
 
   // Joint preview: rotate each articulated node about its joint axis from its rest pose.
   useEffect(() => {
@@ -287,6 +312,58 @@ function Signal({ text, set }: { text: string | null; set: (t: string | null) =>
   return null;
 }
 
+/** What a screen can ask of a ship viewer without moving anything on its own. */
+export interface ViewerHandle {
+  /** A JPEG data URL of exactly what the user sees (model and outline; the comment pins are not in it). */
+  snapshot(): string;
+  /** Bring one part close, keeping the viewing direction. */
+  zoomTo(part: string): void;
+}
+
+function HandleRig({ handle, partPaths }: { handle: React.MutableRefObject<ViewerHandle | null>; partPaths: string[] }) {
+  const get = useThree((s) => s.get);
+  useEffect(() => {
+    handle.current = {
+      snapshot() {
+        const { gl, scene, camera } = get();
+        gl.render(scene, camera); // read in the same task as the draw: the buffer is not preserved
+        const src = gl.domElement;
+        const k = Math.min(1, 1600 / Math.max(src.width, src.height));
+        const out = document.createElement('canvas');
+        out.width = Math.round(src.width * k);
+        out.height = Math.round(src.height * k);
+        out.getContext('2d')!.drawImage(src, 0, 0, out.width, out.height);
+        return out.toDataURL('image/jpeg', 0.8);
+      },
+      zoomTo(part) {
+        const { scene, camera, controls } = get() as unknown as { scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: ControlsLike | null };
+        const o = scene.getObjectByName(part);
+        if (!o || !controls) return;
+        scene.updateMatrixWorld(true);
+        const box = new THREE.Box3();
+        for (const n of ownNodes(o, partPaths)) {
+          const mesh = n as THREE.Mesh;
+          if (!mesh.isMesh) continue;
+          mesh.geometry.computeBoundingBox();
+          box.union(mesh.geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld));
+        }
+        if (box.isEmpty()) box.setFromObject(o);
+        const sphere = box.getBoundingSphere(new THREE.Sphere());
+        const fit = Math.max(0.3, sphere.radius) / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2));
+        const dir = camera.position.clone().sub(controls.target).normalize();
+        camera.position.copy(sphere.center).addScaledVector(dir, fit * 1.35);
+        camera.near = Math.min(camera.near, Math.max(0.01, fit / 500));
+        camera.updateProjectionMatrix();
+        controls.target.copy(sphere.center);
+        controls.autoRotate = false;
+        controls.update();
+      },
+    };
+    return () => { handle.current = null; };
+  }, [get, handle, partPaths]);
+  return null;
+}
+
 /** Ship viewer with water, views, pins, picking and an overlay slot for popovers. */
 export function ShipViewer(props: Omit<ShipModelProps, 'url' | 'onBounds'> & {
   url: string | null;
@@ -295,11 +372,14 @@ export function ShipViewer(props: Omit<ShipModelProps, 'url' | 'onBounds'> & {
   overlay?: ReactNode;
   emptyText?: string;
   containerRef?: React.Ref<HTMLDivElement>;
+  /** Names what is shown; while it stays the same, new model versions never move the camera. */
+  holdCamera?: string;
+  handle?: React.MutableRefObject<ViewerHandle | null>;
 }) {
   const [bounds, setBoundsRaw] = useState<Bounds | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const setBounds = useCallback((b: Bounds | null) => { setBoundsRaw(b); setStatus(null); }, []);
-  const { url, view, viewNonce = 0, overlay, emptyText, containerRef, ...model } = props;
+  const { url, view, viewNonce = 0, overlay, emptyText, containerRef, holdCamera, handle, ...model } = props;
   return (
     <div className={`viewer ${props.pickMode ? 'picking' : ''}`} ref={containerRef}>
       <Canvas camera={{ fov: 40, position: [30, 15, -30] }} dpr={[1, 2]} gl={{ stencil: true }} style={{ position: 'absolute', inset: 0 }}>
@@ -314,7 +394,8 @@ export function ShipViewer(props: Omit<ShipModelProps, 'url' | 'onBounds'> & {
           </ErrorBoundary>
         )}
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} />
-        <CameraRig view={view} bounds={bounds} nonce={viewNonce} />
+        <CameraRig view={view} bounds={bounds} nonce={viewNonce} hold={holdCamera} />
+        {handle && <HandleRig handle={handle} partPaths={model.partPaths} />}
       </Canvas>
       {!url && <div className="viewer-msg">{emptyText ?? 'No model yet.'}</div>}
       {url && status && <div className="viewer-msg">{status === 'Loading model…' && <span className="spinner" style={{ marginRight: 8 }} />}{status}</div>}

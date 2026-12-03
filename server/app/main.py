@@ -115,8 +115,8 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             raise NotFound(pid)
         return store.load(pid)
 
-    def build_or_fail(pid: str, spec: dict, summary: str, log) -> dict:
-        n, report = builds.build(pid, spec, summary, log)
+    def build_or_fail(pid: str, spec: dict, summary: str, log, origin: dict) -> dict:
+        n, report = builds.build(pid, spec, summary, log, origin)
         if not report.get("ok"):
             errs = "; ".join(report.get("errors") or ["unknown error"])
             raise JobError(f"Build failed (version {n} kept for inspection, not shown): {errs}",
@@ -129,11 +129,11 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         atomic_write_json(d / "spec.json", spec)
         return n, d
 
-    def first_build(project: dict, n: int, d: Path, summary: str, log) -> dict:
+    def first_build(project: dict, n: int, d: Path, summary: str, log, source: str = "first") -> dict:
         log(f"• Building version {n} in Blender: {summary}")
         report = builds.runner.build(project["kind"], d / "spec.json", d, log)
         atomic_write_json(d / "build_report.json", report)
-        store.record_version(project["id"], n, report, summary)
+        store.record_version(project["id"], n, report, summary, {"source": source})
         log(built_line(n, report))
         if not report.get("ok"):
             raise JobError("First build failed: " + "; ".join(report.get("errors") or ["unknown"]),
@@ -267,7 +267,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         def work(log):
             log(f"• Copying {source['name']} v{version}")
             try:
-                result = first_build(project, n, d, f"Copied from {source['name']} v{version}", log)
+                result = first_build(project, n, d, f"Copied from {source['name']} v{version}", log, "copy")
             except JobError as e:
                 store.set_draft(vid, stage="failed", error=str(e))
                 raise
@@ -282,7 +282,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
                 if brief:
                     store.set_draft(vid, stage="changing")
                     log("• The AI is making the changes")
-                    _, reply = run_agent(vid, variant_prompt(source, version, brief), "build", log)
+                    _, reply = run_agent(vid, variant_prompt(source, version, brief), "build", log, origin={"source": "copy"})
                     store.add_message(vid, "AI", reply)
                     result["reply"] = reply
             except Exception as e:
@@ -441,7 +441,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             if mine:
                 log(f"• With your values: {', '.join(sorted(mine))}")
             try:
-                built = build_or_fail(pid, spec, "Built from the approved design plan", log)
+                built = build_or_fail(pid, spec, "Built from the approved design plan", log, {"source": "plan"})
             except JobError as e:
                 store.unapprove_design_plan(pid, str(e))
                 store.add_message(pid, "AI", "The approved plan did not build, so the plan is back to draft: "
@@ -456,7 +456,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
                          + json.dumps(mine, indent=1))
             prompt: str | list[dict] = content_blocks(text, pics) if pics else text
             try:
-                session, reply = run_agent(pid, prompt, "build", log)
+                session, reply = run_agent(pid, prompt, "build", log, origin={"source": "plan"})
             except Exception as e:
                 reply = f"I built the approved plan but could not add its details: {e}. Ask me in Build to add them."
                 store.add_message(pid, "AI", reply)
@@ -488,7 +488,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
 
         def work(log):
             log("• Reading the research to update the model")
-            session, reply = run_agent(pid, research_apply_prompt(), "build", log)
+            session, reply = run_agent(pid, research_apply_prompt(), "build", log, origin={"source": "research"})
             store.add_message(pid, "AI", reply)
             store.set_research_applied(pid, rev)
             return {"version": store.load(pid)["version"], "reply": reply, "built_versions": session.built_versions}
@@ -665,7 +665,11 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             except crew_modules.ModuleRuleError as e:
                 raise HTTPException(400, str(e))
         summary = summarise_change(old, new, "Edited in Inspect")
-        return {"job_id": jobs.submit("build", lambda log: build_or_fail(pid, new, summary, log),
+        origin = {"source": "edit"}
+        edited = list(patch.get("overrides") or {}) if set(patch) == {"overrides"} else []
+        if len(edited) == 1:
+            origin["part"] = edited[0]
+        return {"job_id": jobs.submit("build", lambda log: build_or_fail(pid, new, summary, log, origin),
                                       project=pid, label="Rebuilding with your changes")}
 
     @app.post("/api/projects/{pid}/undo")
@@ -674,11 +678,26 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         store.undo(pid)
         return {"project": store.api_project(pid)}
 
+    @app.post("/api/projects/{pid}/versions/{n}/restore")
+    def restore_version(pid: str, n: int):
+        project = need_project(pid)
+        built = next((v for v in project["versions"] if v["n"] == n), None)
+        if built is None:
+            raise HTTPException(404, f"{project['name']} has no version {n}")
+        if not built["ok"]:
+            raise HTTPException(400, f"Version {n} did not build, so there is nothing to restore.")
+        if n == project["version"]:
+            raise HTTPException(409, f"Version {n} is already the current one.")
+        if any(j["project"] == pid and j["status"] in ("queued", "running") for j in jobs.listing()):
+            raise HTTPException(409, "This model is being changed. Restore it when that has finished.")
+        store.restore(pid, n)
+        return {"project": store.api_project(pid)}
+
     # ---- AI: chat and pins ------------------------------------------------------------
     def run_agent(pid: str, prompt: str | list[dict], mode: str, log, pin_id: str | None = None,
-                  module: str | None = None) -> tuple[AgentSession, str]:
+                  module: str | None = None, origin: dict | None = None) -> tuple[AgentSession, str]:
         session = AgentSession(store, builds, catalog, pid, log, settings.repo_root, pin_id=pin_id, mode=mode,
-                               module=module)
+                               module=module, origin=origin)
         reply = agent.run(session, prompt, mode, log)
         if mode == "build" and session.dirty:
             log("The AI left unbuilt changes; rebuilding so the screen matches its reply.")
@@ -719,6 +738,15 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         name, mime, raw = checked_upload(body)
         return {"attachment": store.add_inbox_upload(name, mime, UPLOAD_TYPES[mime][0], raw)}
 
+    def attached_files(pid: str, body: dict) -> list[tuple[dict, bytes]]:
+        ids = body.get("attachments") or []
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(ids) > 10:
+            raise HTTPException(400, "attachments must be a list of up to 10 upload ids")
+        try:
+            return [store.get_upload(pid, i) for i in ids]
+        except NotFound as e:
+            raise HTTPException(400, f"Attachment {e} was not found; attach it again")
+
     @app.post("/api/projects/{pid}/chat")
     def chat(pid: str, body: dict = Body(...)):
         project = need_project(pid)
@@ -738,13 +766,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         if mode == "build":
             refuse_unplanned_build(project)
         custom = project.get("kind") == "ship" and project.get("base") == "custom"
-        ids = body.get("attachments") or []
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or len(ids) > 10:
-            raise HTTPException(400, "attachments must be a list of up to 10 upload ids")
-        try:
-            files = [store.get_upload(pid, i) for i in ids]
-        except NotFound as e:
-            raise HTTPException(400, f"Attachment {e} was not found; attach it again")
+        files = attached_files(pid, body)
         store.add_message(pid, "You", message, [meta for meta, _ in files])
 
         def work(log):
@@ -871,7 +893,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
                       f"joint {json.dumps(part.get('joint'))}, parent {part.get('parent')}.")
         else:
             detail = "\nThat part is not in the current build's parts list (it may be a sub-mesh)."
-        thread = "\n".join(f"{m['who']}: {m['text']}" for m in pin["messages"])
+        thread = "\n".join(f"{m['who']}: {m['text']}" + attached_names(m) for m in pin["messages"])
         return (f"The user pinned part `{pin['part']}` (label {label_for(pin['part'])}){where}.{detail}\n"
                 f"Pin id: {pin['id']}. Thread so far:\n{thread}\n\n"
                 "Make the change they ask for on that part, rebuild, then answer with reply_to_pin "
@@ -884,7 +906,12 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             before = store.load(pid)["version"]
             store.update_pin(pid, pin_id, status="working", before_version=before)
             try:
-                session, reply = run_agent(pid, pin_prompt(pid, pin), "build", log, pin_id=pin_id)
+                # Only the newest message's pictures (the user's view as they wrote it); earlier ones are named.
+                files = [store.get_upload(pid, a["id"]) for a in pin["messages"][-1].get("attachments") or []]
+                text = pin_prompt(pid, pin)
+                prompt = content_blocks(text, files) if files else text
+                session, reply = run_agent(pid, prompt, "build", log, pin_id=pin_id,
+                                           origin={"source": "comment", "pin_id": pin_id, "part": pin["part"]})
             except Exception as e:
                 store.update_pin(pid, pin_id, status="open",
                                  message=("AI", f"Sorry, I hit a problem and changed nothing: {e}"))
@@ -908,7 +935,8 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             raise HTTPException(400, "part and text are required")
         if point is not None and not (isinstance(point, list) and len(point) == 3):
             raise HTTPException(400, "point must be [x,y,z]")
-        pin = store.add_pin(pid, part, point, text, body.get("author") or "You")
+        files = attached_files(pid, body)
+        pin = store.add_pin(pid, part, point, text, body.get("author") or "You", [meta for meta, _ in files])
         return {"pin": pin, "job_id": jobs.submit("pin", pin_job(pid, pin["id"]), project=pid,
                                                   label=f"Comment on {label_for(part)}")}
 
@@ -920,7 +948,9 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             raise HTTPException(400, "text is required")
         store.get_pin(pid, pin_id)
         refuse_unplanned_build(store.load(pid))
-        store.update_pin(pid, pin_id, status="working", message=(body.get("author") or "You", text))
+        files = attached_files(pid, body)
+        store.update_pin(pid, pin_id, status="working", message=(body.get("author") or "You", text),
+                         attachments=[meta for meta, _ in files])
         part = store.get_pin(pid, pin_id)["part"]
         return {"job_id": jobs.submit("pin", pin_job(pid, pin_id), project=pid, label=f"Reply on {label_for(part)}")}
 

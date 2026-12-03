@@ -507,7 +507,7 @@ function DetailPanel({ r, sel, onAsk, busy, onInspect }: { r: Research; sel: Sel
       title = c.claim;
       rows = [['Status', c.status], ['Sources', sourcesText(c.sources) || 'None'], ['Consequence', c.consequence_for_model ?? '']];
       if (WEAK(c.status)) { answerFor = c.claim; actions = [['Search again', `Search again for evidence on: ${c.claim}`]]; }
-      else actions = [['Challenge this', `Challenge this claim and recheck its sources: ${c.claim}`], ['Rebuild affected parts', `Rebuild the parts affected by: ${c.claim}`]];
+      else actions = [['Challenge this', `Challenge this claim and recheck its sources: ${c.claim}`]];
     }
   } else if (sel?.kind === 'photo') {
     const p = r.photos?.[sel.i];

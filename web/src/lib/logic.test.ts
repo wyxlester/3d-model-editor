@@ -223,7 +223,7 @@ describe('job polling state machine', () => {
   });
 });
 
-import { groupPins, pinSummary, shortTime } from './pins';
+import { pinSummary, shortTime } from './pins';
 import type { Pin } from '../types';
 
 describe('comment summaries', () => {
@@ -240,11 +240,6 @@ describe('comment summaries', () => {
   });
   it('handles a thread with no messages', () => {
     expect(pinSummary(pin('open', []))).toEqual({ first: '', latest: null, replies: 0, lastAt: null });
-  });
-  it('splits open from resolved but keeps the number shown on the model', () => {
-    const g = groupPins([pin('resolved', ['a']), pin('open', ['b', 'c']), pin('waiting', ['d', 'e', 'f'])]);
-    expect(g.open.map((x) => x.n)).toEqual([2, 3]);
-    expect(g.resolved.map((x) => x.n)).toEqual([1]);
   });
   it('formats time and ignores bad timestamps', () => {
     expect(shortTime('nonsense')).toBe('');

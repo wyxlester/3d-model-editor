@@ -7,6 +7,7 @@ import { useLoad, useProject } from '../hooks';
 import { paths, projectPath } from '../lib/routing';
 import type { Project, VariantRequest } from '../types';
 import { ErrorNote, Loading } from './common';
+import { plainSummary } from '../lib/changeText';
 
 /**
  * The dialog. Making the variant opens its review screen at once, where the build is watched
@@ -102,7 +103,7 @@ function VariantDialog({ projectId, initialBrief, onCancel, onStart }: {
           <div style={{ display: 'grid', gridTemplateColumns: '120px minmax(0, 1fr)', gap: 10, alignItems: 'center' }}>
             <label htmlFor="variant-from" className="faint">Based on</label>
             <select id="variant-from" className="field dark" value={version ?? ''} onChange={(e) => setVersion(Number(e.target.value))}>
-              {built.map((v) => <option key={v.n} value={v.n}>v{v.n}{v.n === p.version ? ' (current)' : ''} · {v.summary}</option>)}
+              {built.map((v) => <option key={v.n} value={v.n}>v{v.n}{v.n === p.version ? ' (current)' : ''} · {plainSummary(v.summary)}</option>)}
             </select>
             <label htmlFor="variant-name" className="faint">Name</label>
             <input id="variant-name" className="field dark" value={name} onChange={(e) => setName(e.target.value)} />

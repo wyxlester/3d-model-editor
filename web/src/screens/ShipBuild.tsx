@@ -14,20 +14,24 @@ import { remember, useJobs, useLoad, useProject } from '../hooks';
 import { awaitingApproval, buildTabLabel } from '../lib/designPlan';
 import { liveBuildKind } from '../lib/buildProgress';
 import { blenderToGltf, type ViewName } from '../lib/frames';
+import { AttachmentList } from '../components/common';
+import { readAsDataUrl } from '../lib/attachments';
 import { hiddenParts, isStationName, jointsOf, levelsFor, partLabel } from '../lib/parts';
-import { groupPins, pinSummary, shortTime } from '../lib/pins';
+import { changesOf, historyList, SOURCE_TEXT, type DoneRow } from '../lib/history';
+import { pinSummary, shortTime } from '../lib/pins';
 import { paths } from '../lib/routing';
-import type { Attachment, Part, Pin, Project, Vec3 } from '../types';
-import { PIN_COLORS, ShipViewer, ViewButtons, type JointPreview, type PickResult } from '../viewer/Viewer';
+import type { Attachment, Part, Pin, Project, Vec3, VersionInfo } from '../types';
+import { PIN_COLORS, ShipViewer, ViewButtons, type JointPreview, type PickResult, type ViewerHandle } from '../viewer/Viewer';
 import { ModeSwitch } from './ShipResearch';
+import { plainSummary } from '../lib/changeText';
 
-const STATUS_TEXT: Record<string, string> = { open: 'Open', working: 'AI is working', waiting: 'Waiting for you', resolved: 'Resolved' };
+const STATUS_TEXT: Record<string, string> = { open: 'Open', working: 'AI is working', waiting: 'Keep or undo?', resolved: 'Resolved' };
 const STATUS_COLOR: Record<string, string> = { open: '#F0C978', working: '#9CC2FF', waiting: '#9CC2FF', resolved: '#7FDDB0' };
 
 /** The toolbar's note while a custom ship's design plan waits for approval (CONTRACT §5). */
 const APPROVAL_NOTE = 'Placeholder until you approve the design plan.';
 
-interface Draft { part: string | null; chosen: string | null; point: Vec3; x: number; y: number }
+interface Draft { part: string | null; chosen: string | null; point: Vec3 }
 
 export function ShipBuild() {
   const { id } = useParams();
@@ -35,15 +39,16 @@ export function ShipBuild() {
   const { data: project, setData: setProject, error, reload } = useProject(id);
   const { jobs, run, dismiss, busy } = useJobs();
   const carried = useCarried();
-  const stageRef = useRef<HTMLDivElement>(null);
+  const viewer = useRef<ViewerHandle | null>(null);
   const variant = useVariantDialog();
 
   const [tab, setTab] = useState<'chat' | 'comments'>(carried?.length ? 'chat' : 'comments');
   const [pinMode, setPinMode] = useState(false);
-  const [selPin, setSelPin] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [selPin, setSelPin] = useState<string | null>(null); // the comment open in the side panel
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftText, setDraftText] = useState('');
   const [draftErr, setDraftErr] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const [inspect, setInspect] = useState(false);
   const [selPart, setSelPart] = useState<string | null>(search.get('part'));
   // The part lit on the model: only one the user asked to see (an issue marker or comment clicked,
@@ -85,14 +90,8 @@ export function ShipBuild() {
   const url = !project ? null : viewing ? modelUrl(project.id, viewing) : project.model_url;
   // Comments are a record of the project, so they stay listed and pinned whichever version is shown.
   const pins = project?.pins ?? [];
-  const pin = pins.find((p) => p.id === selPin?.id) ?? null;
+  const pin = pins.find((p) => p.id === selPin) ?? null;
   const openCount = pins.filter((p) => p.status !== 'resolved').length;
-
-  /** Popover position inside the stage, from a screen point. */
-  const local = (x: number, y: number) => {
-    const r = stageRef.current?.getBoundingClientRect();
-    return r ? { x: x - r.left, y: y - r.top, w: r.width, h: r.height } : { x: 40, y: 40, w: 800, h: 600 };
-  };
 
   const afterJob = async () => { const p = await reload(); if (p) setProject(p); };
   // Work on this ship carries on while the user is on another model; when it finishes, show the result.
@@ -112,47 +111,73 @@ export function ShipBuild() {
   const liveSince = Date.parse(work.active.find((j) => j.id === liveSection?.jobId)?.created ?? '');
   const otherWork = work.others.filter((j) => !live.sections.some((s) => s.jobId === j.id));
 
+  // One comment at a time: while the AI is on one, the ship can be turned but no other comment started.
+  const commentBusy = sending || Object.keys(aiPins).length > 0 || (work.active.length > 0 && pins.some((p) => p.status === 'working'));
+
   const closeThread = () => { setSelPin(null); setShownPart(null); };
+  /** Show a version on the model. An older one is read-only: nothing new can be picked on it. */
+  const showVersion = (n: number) => { setViewing(n === current ? null : n); setDraft(null); setPinMode(false); };
   /** Open an issue's thread because the user clicked it: its part lights up. */
-  const openPin = (p: Pin, x: number, y: number) => { setSelPin({ id: p.id, x, y }); setSelPart(p.part); setShownPart(p.part); setDraft(null); };
+  const openPin = (p: Pin) => { setSelPin(p.id); setSelPart(p.part); setShownPart(p.part); setDraft(null); setPinMode(false); };
 
   const onPick = (r: PickResult) => {
     setPinMode(false);
     closeThread();
-    const l = local(r.clientX, r.clientY);
-    setDraft({ part: r.part, chosen: r.part, point: r.point, x: l.x, y: l.y });
+    setDraft({ part: r.part, chosen: r.part, point: r.point });
     setDraftText(''); setDraftErr(null);
     if (r.part) setSelPart(r.part);
   };
 
   const startHiddenDraft = (p: Part) => {
     const c: Vec3 = [(p.bounds_min[0] + p.bounds_max[0]) / 2, (p.bounds_min[1] + p.bounds_max[1]) / 2, (p.bounds_min[2] + p.bounds_max[2]) / 2];
-    closeThread(); setViewing(null);
-    setDraft({ part: p.path, chosen: p.path, point: blenderToGltf(c), x: 40, y: 40 });
+    closeThread();
+    setDraft({ part: p.path, chosen: p.path, point: blenderToGltf(c) });
     setSelPart(p.path); setDraftText(''); setDraftErr(null);
   };
 
+  /** A picture of the user's view, uploaded to go with what they wrote. The comment goes without it if that fails. */
+  const viewPicture = async (shot: string | undefined): Promise<string[]> => {
+    if (!id || !shot) return [];
+    try {
+      const data = await readAsDataUrl(await (await fetch(shot)).blob());
+      const r = await api.upload(id, { name: 'view.jpg', type: 'image/jpeg', data: data.slice(data.indexOf(',') + 1) });
+      return [r.attachment.id];
+    } catch {
+      return [];
+    }
+  };
+
   const sendDraft = () => {
-    if (!id || !draft?.chosen) return;
+    if (!id || !draft?.chosen || commentBusy) return;
     if (!draftText.trim()) { setDraftErr('Write what you want changed first.'); return; }
     const d = draft, text = draftText;
+    const shot = viewer.current?.snapshot(); // taken now, while the part is still outlined
     setDraft(null);
+    setSending(true);
+    setShownPart(d.chosen);
     let pinId: string | null = null;
     void run(`Working on ${partLabel(d.chosen!)}`, async () => {
-      const r = await api.addPin(id, { part: d.chosen!, point: d.point, text, author: 'You' });
+      let r: Awaited<ReturnType<typeof api.addPin>>;
+      try {
+        r = await api.addPin(id, { part: d.chosen!, point: d.point, text, author: 'You', attachments: await viewPicture(shot) });
+      } catch (e) {
+        setDraft(d); // give the typed comment back
+        throw e;
+      }
       pinId = r.pin.id;
       trackPin(pinId, true);
       await afterJob();
-      setSelPin({ id: r.pin.id, x: d.x, y: d.y });
+      setSelPin(r.pin.id);
       setTab('comments');
       return r;
-    }, afterJob, afterJob).finally(() => { if (pinId) trackPin(pinId, false); });
+    }, afterJob, afterJob).finally(() => { setSending(false); if (pinId) trackPin(pinId, false); });
   };
 
   const replyPin = (pinId: string, part: string, text: string) => {
     if (!id) return;
+    const shot = viewer.current?.snapshot();
     trackPin(pinId, true);
-    void run(`Working on ${partLabel(part)}`, async () => { const r = await api.replyPin(id, pinId, text); void afterJob(); return r; }, afterJob, afterJob)
+    void run(`Working on ${partLabel(part)}`, async () => { const r = await api.replyPin(id, pinId, text, await viewPicture(shot)); void afterJob(); return r; }, afterJob, afterJob)
       .finally(() => trackPin(pinId, false));
   };
 
@@ -179,10 +204,17 @@ export function ShipBuild() {
   const waiting = awaitingApproval(project);
 
   const undo = () => pinAction(async () => { if (id) { const r = await api.undo(id); setProject(r.project); } });
+  const restore = (n: number) => pinAction(async () => {
+    if (!id) return;
+    const r = await api.restore(id, n);
+    setProject(r.project); setViewing(null); closeThread(); setTab('comments');
+  });
+  const history = project ? historyList(project, aiWorking) : { needs: [], done: [] };
+  const viewedOk = project?.versions.find((v) => v.n === viewing)?.ok !== false;
 
   const report = project?.build_report ?? {};
   const building = !!project && !project.model_url;
-  const hint = viewing ? `Viewing older v${viewing}, read-only. Commenting takes you back to the current version.`
+  const hint = viewing ? `Viewing v${viewing}, read-only. Go back to current to comment.`
     : pinMode ? (hover ? `Pointing at ${partLabel(hover)}. Click to comment. Esc to cancel.` : 'Click any part of the model. Esc to cancel.')
       : 'Or click a pin to open its thread.';
 
@@ -198,9 +230,9 @@ export function ShipBuild() {
           <span title={status} style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{status}</span>
           <DerivedFromLink project={project} />
           {project && project.versions.length > 0 && (
-            <select className="field" aria-label="Version shown" style={{ maxWidth: 300, minWidth: 90, flex: '0 1 auto' }} value={shownVersion} onChange={(e) => { const n = Number(e.target.value); setViewing(n === current ? null : n); setDraft(null); }}>
+            <select className="field" aria-label="Version shown" style={{ maxWidth: 300, minWidth: 90, flex: '0 1 auto' }} value={shownVersion} onChange={(e) => showVersion(Number(e.target.value))}>
               {[...project.versions].reverse().map((v) => (
-                <option key={v.n} value={v.n}>v{v.n}{v.n === current ? ' (current)' : ''}{v.ok === false ? ' · failed' : ''} · {v.summary}</option>
+                <option key={v.n} value={v.n}>v{v.n}{v.n === current ? ' (current)' : ''}{v.ok === false ? ' · failed' : ''} · {plainSummary(v.summary)}</option>
               ))}
             </select>
           )}
@@ -212,9 +244,40 @@ export function ShipBuild() {
       </TopBar>
       <div className="workspace">
         <aside className="side left" style={{ width: 320 }}>
+          {viewing && (
+            <div className="viewing-old" role="status">
+              <b>Viewing v{viewing}</b>
+              <span className="muted">Read-only. Your camera stays where it is.</span>
+              <span style={{ display: 'flex', gap: 6 }}>
+                <button className="btn sm primary" onClick={() => showVersion(current)}>Back to current</button>
+                <button className="btn sm" onClick={() => void restore(viewing)} disabled={busy || work.active.length > 0 || !viewedOk}
+                  title="Add a new version that is a copy of this one. Nothing is removed.">Restore v{viewing}</button>
+              </span>
+              {actionErr && <span className="bad">{actionErr}</span>}
+            </div>
+          )}
+          {draft ? (
+            <DraftPanel draft={draft} parts={parts} text={draftText} error={draftErr} busy={commentBusy}
+              setText={(t) => { setDraftText(t); setDraftErr(null); }}
+              setChosen={(c) => { setDraft({ ...draft, chosen: c }); setSelPart(c); }}
+              onZoom={(part) => viewer.current?.zoomTo(part)}
+              onCancel={() => setDraft(null)} onSend={sendDraft} onRetry={() => { setDraft(null); setPinMode(true); }} />
+          ) : pin && project ? (
+            <Thread key={pin.id} project={project} pin={pin} n={pins.indexOf(pin) + 1} shown={shownVersion}
+              busy={busy} blocked={commentBusy} error={actionErr} working={aiWorking(pin)} since={aiPins[pin.id]}
+              onClose={closeThread}
+              onZoom={() => viewer.current?.zoomTo(pin.part)}
+              onKeep={() => void pinAction(() => api.setPinStatus(project.id, pin.id, 'resolved'))}
+              onUndo={() => void pinAction(async () => { const r = await api.undo(project.id); setProject(r.project); await api.setPinStatus(project.id, pin.id, 'open'); })}
+              onReopen={() => void pinAction(() => api.setPinStatus(project.id, pin.id, 'open'))}
+              onReply={(text) => replyPin(pin.id, pin.part, text)}
+              onInspect={() => { setSelPart(pin.part); setShownPart(pin.part); setInspect(true); }}
+              onShowVersion={showVersion}
+            />
+          ) : <>
           <div className="tabs" role="tablist">
             <button role="tab" className={`tab ${tab === 'chat' ? 'on' : ''}`} onClick={() => setTab('chat')}>Chat</button>
-            <button role="tab" className={`tab ${tab === 'comments' ? 'on' : ''}`} onClick={() => setTab('comments')}>Comments ({pins.length})</button>
+            <button role="tab" className={`tab ${tab === 'comments' ? 'on' : ''}`} onClick={() => setTab('comments')}>Comments &amp; history</button>
           </div>
           {tab === 'chat' ? (
             <ChatPanel messages={project?.messages ?? []} carried={carried} onSend={chat} busy={busy} projectId={id} working={work.chatWorking}
@@ -225,16 +288,18 @@ export function ShipBuild() {
                 {waiting && id && <Link to={paths.shipResearch(id)}>Open the design plan</Link>}
               </div> : null} />
           ) : (
-            <CommentsTab pins={pins} parts={parts} selected={selPin?.id ?? null} viewingOld={!!viewing} working={aiWorking}
-              onPick={(p) => openPin(p, 40, 40)}
-              onHidden={startHiddenDraft} />
+            <HistoryTab needs={history.needs} done={history.done} current={current} shown={shownVersion} parts={parts} working={aiWorking}
+              onPick={openPin} onShowVersion={showVersion}
+              onHidden={startHiddenDraft} busy={commentBusy || !!viewing} />
           )}
+          </>}
         </aside>
 
         <section className="stage">
           <div className="toolbar">
-            <button className={`btn ${pinMode ? 'primary' : 'selected'}`} style={{ padding: '0 14px' }} disabled={!url || waiting}
-              onClick={() => { if (viewing) { setViewing(null); setPinMode(true); } else setPinMode(!pinMode); closeThread(); setDraft(null); }}>
+            <button className={`btn ${pinMode ? 'primary' : 'selected'}`} style={{ padding: '0 14px' }} disabled={!url || waiting || commentBusy || !!viewing}
+              title={viewing ? 'Go back to current to comment' : commentBusy ? 'One comment at a time: wait for the AI to finish this one' : undefined}
+              onClick={() => { setPinMode(!pinMode); closeThread(); setDraft(null); }}>
               {pinMode ? 'Placing a comment…' : 'Comment on a part'}
             </button>
             {waiting && id ? (
@@ -242,14 +307,14 @@ export function ShipBuild() {
                 {APPROVAL_NOTE} <Link to={paths.shipResearch(id)}>Open the design plan</Link>
               </span>
             ) : <span className="faint toolbar-hint" title={hint}>{hint}</span>}
-            {viewing && <button className="btn primary sm" onClick={() => setViewing(null)}>Back to current v{current}</button>}
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
               <ViewButtons view={view} onView={(v) => { setView(v); setViewNonce((n) => n + 1); }} />
               <button className={`btn ${inspect ? 'selected' : 'muted'}`} onClick={() => setInspect(!inspect)}>Inspect</button>
             </span>
           </div>
           <ShipViewer
-            containerRef={stageRef}
+            handle={viewer}
+            holdCamera={id}
             url={url}
             emptyText={waiting && building ? 'No model yet: this ship is built from its design plan when you approve it in Research.' : building ? 'Building the first version… the model appears here when the build finishes.' : error ? 'Could not load the project.' : 'Loading…'}
             view={view} viewNonce={viewNonce}
@@ -260,31 +325,13 @@ export function ShipBuild() {
             selectedPart={draft?.chosen ?? shownPart}
             joints={joints}
             pins={pins}
-            selectedPinId={selPin?.id ?? null}
-            onPinClick={(p, x, y) => { const l = local(x, y); openPin(p, l.x, l.y); }}
+            selectedPinId={selPin}
+            onPinClick={openPin}
             overlay={<>
               {liveSection && (
                 <BuildLive section={liveSection} kind={liveBuildKind({ kind: 'build', label: liveSection.label }) ?? 'plan'} since={Number.isNaN(liveSince) ? undefined : liveSince} shown={shownVersion}
-                  onShow={(n) => { setViewing(n === current ? null : n); setDraft(null); }}
+                  onShow={showVersion}
                   onClose={() => setClosedLive((c) => [...c, liveSection.jobId])} />
-              )}
-              {pin && project && selPin && (
-                <Thread project={project} pin={pin} n={pins.indexOf(pin) + 1} at={selPin} stage={stageRef.current} shown={shownVersion}
-                  busy={busy} error={actionErr} working={aiWorking(pin)} since={aiPins[pin.id]}
-                  onClose={closeThread}
-                  onKeep={() => void pinAction(() => api.setPinStatus(project.id, pin.id, 'resolved'))}
-                  onUndo={() => void pinAction(async () => { const r = await api.undo(project.id); setProject(r.project); await api.setPinStatus(project.id, pin.id, 'open'); })}
-                  onReopen={() => void pinAction(() => api.setPinStatus(project.id, pin.id, 'open'))}
-                  onReply={(text) => replyPin(pin.id, pin.part, text)}
-                  onInspect={() => { setSelPart(pin.part); setShownPart(pin.part); setInspect(true); }}
-                  onShowVersion={(n) => setViewing(n === current ? null : n)}
-                />
-              )}
-              {draft && (
-                <DraftBox draft={draft} parts={parts} stage={stageRef.current} text={draftText} error={draftErr}
-                  setText={(t) => { setDraftText(t); setDraftErr(null); }}
-                  setChosen={(c) => { setDraft({ ...draft, chosen: c }); setSelPart(c); }}
-                  onCancel={() => setDraft(null)} onSend={sendDraft} onRetry={() => { setDraft(null); setPinMode(true); }} />
               )}
             </>}
           />
@@ -315,45 +362,80 @@ export function ShipBuild() {
   );
 }
 
-function CommentsTab({ pins, parts, selected, onPick, onHidden, viewingOld, working }: {
-  pins: Pin[]; parts: Part[]; selected: string | null; viewingOld: boolean; working: (p: Pin) => boolean;
-  onPick: (p: Pin) => void; onHidden: (p: Part) => void;
+const NUMBER: React.CSSProperties = { flexShrink: 0, width: 24, height: 24, borderRadius: 12, color: 'var(--on-accent)', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' };
+const CLAMP: React.CSSProperties = { overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' };
+
+const dots = (...bits: (string | false | null | undefined)[]) => bits.filter(Boolean).join(' · ');
+
+/** Comments and history as one list: what needs the user, then everything done, newest first. */
+function HistoryTab({ needs, done, current, shown, parts, onPick, onShowVersion, onHidden, working, busy }: {
+  needs: { pin: Pin; n: number }[]; done: DoneRow[]; current: number; shown: number; parts: Part[]; working: (p: Pin) => boolean;
+  onPick: (p: Pin) => void; onShowVersion: (n: number) => void; onHidden: (p: Part) => void; busy: boolean;
 }) {
   const hidden = hiddenParts(parts);
   const all = parts.filter((p) => !isStationName(p.path));
+  const comment = (key: string, p: Pin, n: number, tag: string, meta: React.ReactNode) => (
+    <button key={key} className="row-btn" onClick={() => onPick(p)}>
+      <span style={{ ...NUMBER, background: PIN_COLORS[p.status] }}>{n}</span>
+      <span className="history-body">
+        <span style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ fontSize: 13, ...CLAMP }}>{pinSummary(p).first}</span>
+          {tag && <span className="faint" style={{ fontSize: 11, flexShrink: 0 }}>{tag}</span>}
+        </span>
+        {meta}
+      </span>
+    </button>
+  );
+  const change = (key: string, title: string, tag: string, meta: string, v: number | null) => (
+    <button key={key} className={`row-btn ${v === shown && v !== current ? 'on' : ''}`} disabled={v === null} onClick={() => v !== null && onShowVersion(v)}>
+      <span className="history-body">
+        <span style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ fontSize: 13, ...CLAMP }}>{title}</span>
+          <span className="faint" style={{ fontSize: 11, flexShrink: 0 }}>{tag}</span>
+        </span>
+        <span className="muted" style={{ fontSize: 11 }}>{meta}</span>
+      </span>
+    </button>
+  );
+  const tagFor = (v: number) => (v === current ? `v${v} · current` : `v${v}`);
   return (
     <div className="scroll" style={{ flex: 1, minHeight: 0, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {viewingOld && <span className="faint">Showing an older version. Comments still open here; new ones go on the current version.</span>}
-      {(['open', 'resolved'] as const).map((group) => {
-        const rows = groupPins(pins)[group];
-        if (!rows.length) return null;
-        return (
-          <div key={group} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <span className="faint" style={{ fontSize: 12 }}>{group === 'open' ? `Open (${rows.length})` : `Resolved (${rows.length})`}</span>
-            {rows.map(({ pin: p, n }) => {
-              const s = pinSummary(p);
-              return (
-                <button key={p.id} className={`row-btn ${selected === p.id ? 'on' : ''}`} onClick={() => onPick(p)}>
-                  <span style={{ flexShrink: 0, width: 24, height: 24, borderRadius: 12, background: PIN_COLORS[p.status], color: 'var(--on-accent)', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{n}</span>
-                  <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-                    <span style={{ fontWeight: 500 }}>{partLabel(p.part)}</span>
-                    <span style={{ fontSize: 12 }}>{s.first}</span>
-                    {s.latest && s.replies > 0 && <span className="muted" style={{ fontSize: 12, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{s.latest.who}: {s.latest.text}</span>}
-                    <span style={{ fontSize: 11, color: STATUS_COLOR[working(p) ? 'working' : p.status], display: 'flex', alignItems: 'center', gap: 6 }}>{working(p) && <span className="spinner" aria-hidden="true" />}{STATUS_TEXT[working(p) ? 'working' : p.status] ?? p.status} ·{s.replies} {s.replies === 1 ? 'reply' : 'replies'}{s.lastAt ? ` · ${shortTime(s.lastAt)}` : ''}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        );
+      <span className="faint" style={{ fontSize: 12 }}>Needs you{needs.length ? ` (${needs.length})` : ''}</span>
+      {needs.map(({ pin: p, n }) => {
+        const status = working(p) ? 'working' : p.status;
+        return comment(p.id, p, n, '', (
+          <span style={{ fontSize: 11, color: STATUS_COLOR[status], display: 'flex', alignItems: 'center', gap: 6 }}>
+            {status === 'working' && <span className="spinner" aria-hidden="true" />}{STATUS_TEXT[status]} · {partLabel(p.part)}
+          </span>
+        ));
       })}
-      {!pins.length && <span className="faint">No comments yet. Press “Comment on a part” and click the model.</span>}
+      {!needs.length && <span className="faint" style={{ fontSize: 12 }}>Nothing. Click a part of the ship to comment on it.</span>}
+      <span className="faint" style={{ fontSize: 12, marginTop: 8 }}>Done</span>
+      {done.map((row) => {
+        if (row.kind === 'pin') {
+          const p = row.pin;
+          const state = row.undone ? 'Undone' : p.status === 'open' ? 'Open' : !row.latest && 'Resolved';
+          return comment(row.key, p, row.n, row.latest ? tagFor(row.latest.n) : '', (
+            <span className="muted" style={{ fontSize: 11 }}>
+              {state && <span style={{ color: STATUS_COLOR[p.status] }}>{state} · </span>}
+              {dots(partLabel(p.part), row.latest && plainSummary(row.latest.summary), shortTime(row.at), row.changes.length > 1 && `${row.changes.length} changes`)}
+            </span>
+          ));
+        }
+        if (row.kind === 'undo') {
+          const e = row.event;
+          return change(row.key, `Undid v${e.from}`, `back to v${e.to}`, dots('Undo', shortTime(e.at)), e.to);
+        }
+        const v: VersionInfo = row.v;
+        return change(row.key, plainSummary(v.summary), v.ok === false ? `v${v.n} · failed` : tagFor(v.n),
+          dots(v.part ? partLabel(v.part) : 'Whole ship', v.source && SOURCE_TEXT[v.source], shortTime(v.at)), v.ok === false ? null : v.n);
+      })}
       <div style={{ marginTop: 8, borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <span className="faint" style={{ fontSize: 12 }}>Can't click it? Comment on a hidden part</span>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {hidden.map((p) => <button key={p.path} className="btn pill dashed" style={{ fontSize: 12 }} onClick={() => onHidden(p)}>{partLabel(p.path)}, underwater</button>)}
+          {hidden.map((p) => <button key={p.path} disabled={busy} className="btn pill dashed" style={{ fontSize: 12 }} onClick={() => onHidden(p)}>{partLabel(p.path)}, underwater</button>)}
         </div>
-        <select className="field" aria-label="Comment on any part" value="" onChange={(e) => { const p = all.find((x) => x.path === e.target.value); if (p) onHidden(p); }}>
+        <select className="field" aria-label="Comment on any part" disabled={busy} value="" onChange={(e) => { const p = all.find((x) => x.path === e.target.value); if (p) onHidden(p); }}>
           <option value="">Any part, from the list…</option>
           {all.map((p) => <option key={p.path} value={p.path}>{partLabel(p.path)}</option>)}
         </select>
@@ -362,41 +444,45 @@ function CommentsTab({ pins, parts, selected, onPick, onHidden, viewingOld, work
   );
 }
 
-/** Position a 300 px popover beside a point in the stage, kept inside it. */
-function boxStyle(x: number, y: number, stage: HTMLElement | null): React.CSSProperties {
-  const w = stage?.clientWidth ?? 900, h = stage?.clientHeight ?? 600;
-  const left = x > w / 2 ? Math.max(8, x - 316) : Math.min(w - 308, x + 16);
-  const top = Math.max(8, Math.min(y - 40, h - 320));
-  return { left, top };
+/** The side panel while a comment is open or being written: nothing floats over the ship. */
+function CommentPanel({ label, onBack, children }: { label: string; onBack: () => void; children: React.ReactNode }) {
+  return (
+    <div role="region" aria-label={label} className="scroll comment-panel">
+      <button className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={onBack}>← Back to list</button>
+      {children}
+    </div>
+  );
 }
 
-function Thread({ project, pin, n, at, stage, shown, busy, error, working, since, onClose, onKeep, onUndo, onReopen, onReply, onInspect, onShowVersion }: {
-  project: Project; pin: Pin; n: number; at: { x: number; y: number }; stage: HTMLElement | null; busy: boolean; error: string | null;
+function Thread({ project, pin, n, shown, busy, blocked, error, working, since, onClose, onZoom, onKeep, onUndo, onReopen, onReply, onInspect, onShowVersion }: {
+  project: Project; pin: Pin; n: number; busy: boolean; blocked: boolean; error: string | null;
   working: boolean; since?: number;
-  onClose: () => void; onKeep: () => void; onUndo: () => void; onReopen: () => void; onReply: (t: string) => void; onInspect: () => void; onShowVersion: (n: number) => void;
+  onClose: () => void; onZoom: () => void; onKeep: () => void; onUndo: () => void; onReopen: () => void; onReply: (t: string) => void; onInspect: () => void; onShowVersion: (n: number) => void;
   shown: number;
 }) {
   const [reply, setReply] = useState('');
   const old = shown !== project.version;
+  const changes = changesOf(pin, project.versions);
   const undoable = pin.after_version === project.version && project.can_undo !== false;
-  const send = () => { if (reply.trim()) { onReply(reply.trim()); setReply(''); } };
+  const send = () => { if (reply.trim() && !blocked) { onReply(reply.trim()); setReply(''); } };
   return (
-    <div role="dialog" aria-label="Comment thread" className="popover" style={boxStyle(at.x, at.y, stage)}>
+    <CommentPanel label="Comment thread" onBack={onClose}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span className="tag">{partLabel(pin.part)}</span>
         <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <span style={{ fontSize: 11, color: STATUS_COLOR[pin.status] }}>{STATUS_TEXT[pin.status] ?? pin.status}</span>
-          <button className="btn sm" aria-label="Close thread" onClick={onClose} style={{ width: 26, padding: 0, justifyContent: 'center' }}>×</button>
+          <button className="btn sm" onClick={onZoom}>Zoom to part</button>
         </span>
       </div>
       <span className="faint" style={{ fontSize: 11 }}>Pin {n} · {pin.author} · attached to the part, follows it through rebuilds</span>
       {pin.messages.map((m, i) => (
         <div key={i} className={`msg ${m.who === 'AI' ? 'ai' : m.who === 'Customer' ? 'customer' : 'me'}`}>
           <span className="faint" style={{ fontSize: 11 }}>{m.who}{m.at ? ` · ${shortTime(m.at)}` : ''}</span><span>{m.text}</span>
+          <AttachmentList items={m.attachments ?? []} />
         </div>
       ))}
       {working && <AiWorking text="The AI is making this change…" since={since} />}
-      {pin.before_version != null && pin.after_version != null && (
+      {!old && pin.before_version != null && pin.after_version != null && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6, fontSize: 11 }}>
           {[['Before', pin.before_version!], ['After', pin.after_version!]].map(([label, v]) => (
             <button key={label} aria-pressed={shown === v} onClick={() => onShowVersion(v as number)}
@@ -406,10 +492,15 @@ function Thread({ project, pin, n, at, stage, shown, busy, error, working, since
           ))}
         </div>
       )}
-      {old && (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }} className="muted">
-          <span>Showing older v{shown}. To reply or keep it, go back.</span>
-          <button className="btn sm primary" onClick={() => onShowVersion(project.version)}>Back to current</button>
+      {changes.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span className="faint" style={{ fontSize: 12 }}>Changes from this comment</span>
+          {changes.map((v) => (
+            <div key={v.n} style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+              <span className="muted" style={{ fontSize: 12 }}>{dots(plainSummary(v.summary), shortTime(v.at), v.n === project.version && 'current')}</span>
+              <button className="btn sm" style={{ flexShrink: 0 }} aria-pressed={shown === v.n} onClick={() => onShowVersion(v.n)}>See v{v.n}</button>
+            </div>
+          ))}
         </div>
       )}
       {!old && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -418,7 +509,7 @@ function Thread({ project, pin, n, at, stage, shown, busy, error, working, since
           <button className="btn sm" onClick={onUndo} disabled={busy || !undoable}
             title={undoable ? 'Go back to the version before this change' : 'A later change was made on top of this one, so undo would remove the wrong change. Reply to ask for a fix instead.'}>Undo</button>
         </>}
-        {pin.status === 'open' && <button className="btn sm primary" disabled={busy} onClick={() => onReply('Please make this change.')}>Ask AI to fix</button>}
+        {pin.status === 'open' && <button className="btn sm primary" disabled={busy || blocked} onClick={() => onReply('Please make this change.')}>Ask AI to fix</button>}
         {pin.status === 'resolved' && <button className="btn sm" onClick={onReopen}>Reopen</button>}
         <button className="btn sm" onClick={onInspect}>Inspect</button>
       </div>}
@@ -426,32 +517,33 @@ function Thread({ project, pin, n, at, stage, shown, busy, error, working, since
       {!old && <>
         <label htmlFor="reply" className="sr-only">Reply</label>
         <input id="reply" className="field dark" style={{ height: 34, fontSize: 12 }} placeholder="Reply or ask for another change" value={reply}
-          onChange={(e) => setReply(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send(); }} disabled={working} />
+          onChange={(e) => setReply(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send(); }} disabled={working || blocked} />
       </>}
-    </div>
+    </CommentPanel>
   );
 }
 
-function DraftBox({ draft, parts, stage, text, error, setText, setChosen, onCancel, onSend, onRetry }: {
-  draft: Draft; parts: Part[]; stage: HTMLElement | null; text: string; error: string | null;
+function DraftPanel({ draft, parts, text, error, busy, setText, setChosen, onZoom, onCancel, onSend, onRetry }: {
+  draft: Draft; parts: Part[]; text: string; error: string | null; busy: boolean; onZoom: (part: string) => void;
   setText: (t: string) => void; setChosen: (c: string) => void; onCancel: () => void; onSend: () => void; onRetry: () => void;
 }) {
   if (!draft.part) {
     return (
-      <div role="dialog" aria-label="New comment" className="popover" style={boxStyle(draft.x, draft.y, stage)}>
+      <CommentPanel label="New comment" onBack={onCancel}>
         <span>That spot isn't a named part, so a comment there would not follow anything.</span>
         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
           <button className="btn sm" onClick={onCancel}>Cancel</button>
           <button className="btn sm primary" onClick={onRetry}>Try again</button>
         </div>
-      </div>
+      </CommentPanel>
     );
   }
   const levels = levelsFor(draft.part, parts);
   return (
-    <div role="dialog" aria-label="New comment" className="popover" style={boxStyle(draft.x, draft.y, stage)}>
+    <CommentPanel label="New comment" onBack={onCancel}>
       <span className="faint" style={{ fontSize: 12 }}>You're pointing at</span>
       <span className="tag" style={{ fontSize: 13, padding: '4px 10px', alignSelf: 'flex-start' }}>{partLabel(draft.chosen ?? draft.part)}</span>
+      <button className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => onZoom(draft.chosen ?? draft.part!)}>Zoom to part</button>
       {levels.length > 1 && <>
         <span className="faint" style={{ fontSize: 11 }}>Not quite? Pick the right level:</span>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -459,14 +551,15 @@ function DraftBox({ draft, parts, stage, text, error, setText, setChosen, onCanc
         </div>
       </>}
       <label htmlFor="draftText" className="sr-only">Comment</label>
-      <textarea id="draftText" rows={2} className="field dark" autoFocus value={text} onChange={(e) => setText(e.target.value)}
+      <textarea id="draftText" rows={4} className="field dark" autoFocus value={text} onChange={(e) => setText(e.target.value)}
         placeholder="Too far forward compared with the photos" onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSend(); }} />
       {error && <span className="bad" style={{ fontSize: 12 }}>{error}</span>}
       <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
         <button className="btn sm" onClick={onCancel}>Cancel</button>
-        <button className="btn sm primary" onClick={onSend}>Send to AI</button>
+        <button className="btn sm primary" onClick={onSend} disabled={busy}>Send to AI</button>
       </div>
-    </div>
+      <span className="faint" style={{ fontSize: 11 }}>A picture of your view goes with the comment.</span>
+    </CommentPanel>
   );
 }
 

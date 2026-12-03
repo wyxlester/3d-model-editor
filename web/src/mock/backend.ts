@@ -21,7 +21,7 @@ const JOB_MS = 3500;
 interface MockJob { job: Job; created: number; steps: string[]; finish: () => unknown; finished: boolean; fail?: string; project?: string; label?: string; kind?: string }
 interface Store {
   /** `specs`: each version's spec, so Undo can put the earlier one back (crew and ship). */
-  projects: Record<string, Project & { glbs: Record<number, string>; specs?: Record<number, Project['spec']> }>;
+  projects: Record<string, Project & { glbs: Record<number, string>; specs?: Record<number, Project['spec']>; stack?: number[] }>;
   scenes: Record<string, Scene>;
   seq: number;
 }
@@ -38,14 +38,14 @@ function seed(): Store {
       overrides: {}, joint_limits: {}, custom_ops: [],
     },
     versions: [
-      { n: 1, at: '2026-10-28T09:00:00Z', summary: 'Blockout matched to P01–P03, four outboards', ok: true },
-      { n: 2, at: '2026-10-28T10:00:00Z', summary: 'Searchlight moved 0.4 m aft (pin 2)', ok: true },
+      { n: 1, at: '2026-10-28T09:00:00Z', summary: 'Blockout matched to P01–P03, four outboards', ok: true, source: 'first' },
+      { n: 2, at: '2026-10-28T10:00:00Z', summary: 'Searchlight moved 0.4 m aft', ok: true, source: 'comment', pin_id: 'pin_2', part: 'Roof__Searchlight' },
     ],
     model_url: '/mock/ship_v2.glb',
     parts: shipParts,
     build_report: { ok: true, errors: [], warnings: ['Scale is a photo estimate: no verified length or beam'], triangles: 4120, seconds: 12.4 },
     pins: [
-      { id: 'pin_1', part: 'Cabin__Door', point: [-0.3, 2.2, 1.65], status: 'resolved', author: 'You', before_version: 1, after_version: 2,
+      { id: 'pin_1', part: 'Cabin__Door', point: [-0.3, 2.2, 1.65], status: 'resolved', author: 'You',
         messages: [{ who: 'You', text: 'This door isn’t where it is on 303', at: now() }, { who: 'AI', text: '(mock) It came from P04, which is PC 310. Matched to P21 (PC 303).', at: now() }] },
       { id: 'pin_2', part: 'Roof__Searchlight', point: [1.7, 2.45, 0.6], status: 'waiting', author: 'You', before_version: 1, after_version: 2,
         messages: [{ who: 'You', text: 'Too far forward compared with P01', at: now() }, { who: 'AI', text: '(mock) Moved it 0.4 m aft to match P01. The position is a photo estimate. Keep it?', at: now() }] },
@@ -146,16 +146,22 @@ const strip = (p: Store['projects'][string]): Project => {
   if (p.version) p.specs = { ...(p.specs ?? {}), [p.version]: p.specs?.[p.version] ?? JSON.parse(JSON.stringify(p.spec ?? {})) };
   const { glbs: _g, specs: _s, ...rest } = p;
   void _g; void _s;
-  const n = rest.versions.length;
-  return JSON.parse(JSON.stringify({ ...rest, can_undo: n > 1, undo_to: n > 1 ? rest.versions[n - 2].n : null }));
+  const stack = undoStack(p);
+  const { stack: _k, ...shown } = rest;
+  void _k;
+  return JSON.parse(JSON.stringify({ ...shown, events: p.events ?? [], can_undo: stack.length > 0, undo_to: stack[stack.length - 1] ?? null }));
 };
 
-function newVersion(p: Store['projects'][string], summary: string) {
-  const n = p.version + 1;
+/** The versions Undo walks back through (the server's undo_stack). */
+const undoStack = (p: Store['projects'][string]): number[] => p.stack ?? p.versions.map((v) => v.n).filter((n) => n < p.version);
+
+function newVersion(p: Store['projects'][string], summary: string, origin: Partial<VersionInfo> = {}) {
+  const n = Math.max(0, ...p.versions.map((v) => v.n)) + 1;
+  p.stack = p.version ? [...undoStack(p), p.version] : [];
   p.version = n;
   p.glbs[n] = p.kind === 'ship' ? (n % 2 ? '/mock/ship_v1.glb' : '/mock/ship_v2.glb') : p.glbs[1];
   p.model_url = p.glbs[n];
-  p.versions = [...p.versions, { n, at: now(), summary, ok: true } as VersionInfo];
+  p.versions = [...p.versions, { n, at: now(), summary, ok: true, ...origin }];
   p.specs = { ...(p.specs ?? {}), [n]: JSON.parse(JSON.stringify(p.spec ?? {})) };
   return n;
 }
@@ -255,7 +261,7 @@ function createCustom(body: { name?: string; brief?: string }) {
   };
   store.projects[id] = p;
   // The placeholder hull "builds" at once here: nobody polls this job, the Research screen opens first.
-  newVersion(p, 'Created as a plain placeholder hull; research and an approved design plan shape it');
+  newVersion(p, 'Created as a plain placeholder hull; research and an approved design plan shape it', { source: 'first' });
   p.build_report = { ok: true, errors: [], warnings: ['Placeholder hull: approve the design plan to build the real shape'], triangles: 900 };
   const job = startJob(['Creating the project'], () => ({ version: p.version }));
   save();
@@ -347,7 +353,7 @@ function approvePlan(p: Store['projects'][string]) {
   p.design_plan = { ...plan, status: 'approved', approved_at: now() };
   save();
   return startJob(['Building the approved design plan.', ...buildSteps, 'Adding the plan’s details.'], () => {
-    const n = newVersion(p, 'Built from the approved design plan');
+    const n = newVersion(p, 'Built from the approved design plan', { source: 'plan' });
     p.build_report = { ok: true, errors: [], warnings: [], triangles: 5200 };
     p.plan_built = true;
     const reply: Message = { who: 'AI', text: '(mock) Built the approved design plan. Comment on any part to change it.', at: now() };
@@ -450,10 +456,10 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
     const names: Record<string, string> = { container: 'Container ship', sampan: 'Sampan', tanker: 'Tanker', male_default: 'Default male crew', female_default: 'Default female crew' };
     const seedP = body.kind === 'ship' ? store.projects.p_pc303 ?? seed().projects.p_pc303 : seed().projects.c_cox;
     const p: Store['projects'][string] = JSON.parse(JSON.stringify(seedP));
-    Object.assign(p, { id, name: body.name || names[body.base] || body.base, base: body.base, version: 0, versions: [], pins: [], messages: [], research: null, glbs: {}, model_url: null });
+    Object.assign(p, { id, name: body.name || names[body.base] || body.base, base: body.base, version: 0, versions: [], events: [], stack: [], pins: [], messages: [], research: null, glbs: {}, model_url: null });
     p.spec = { ...p.spec, id, name: p.name, ...(body.kind === 'ship' ? { type: body.base } : {}) };
     store.projects[id] = p;
-    const job = startJob(['Creating the project', ...buildSteps], () => { newVersion(p, 'First build'); return { version: p.version }; });
+    const job = startJob(['Creating the project', ...buildSteps], () => { newVersion(p, 'First build', { source: 'first' }); return { version: p.version }; });
     save();
     return { project: strip(p), ...job };
   }
@@ -476,7 +482,7 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
     refuseUnplanned(p);
     return startJob(buildSteps, () => {
       p.spec = mergePatch(p.spec as Record<string, unknown>, body.patch ?? {}) as Project['spec'];
-      const n = newVersion(p, `Edited ${Object.keys(body.patch ?? {}).join(', ')}`);
+      const n = newVersion(p, `Edited ${Object.keys(body.patch ?? {}).join(', ')}`, { source: 'edit' });
       return { version: n };
     });
   }
@@ -507,20 +513,24 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
       const changed = described.changed;
       const reply: Message = { who: 'AI', text: said + (described.note ?? ''), at: now() };
       p.messages = [...p.messages, reply];
-      if (!research) newVersion(p, String(body.message).slice(0, 60));
+      if (!research) newVersion(p, String(body.message).slice(0, 60), { source: 'chat' });
       return { message: reply, ...(p.kind === 'crew' && !research ? { changed_modules: changed } : {}) };
     });
   }
   if ((r = m(/^\/api\/projects\/([^/]+)\/design-plan\/approve$/)) && method === 'POST') return approvePlan(proj(r[1]));
+  const said = (): { attachments?: Attachment[] } => {
+    const files = ((body.attachments ?? []) as string[]).map((id) => mockUploads[id]).filter(Boolean);
+    return files.length ? { attachments: files } : {};
+  };
   if ((r = m(/^\/api\/projects\/([^/]+)\/pins$/)) && method === 'POST') {
     const p = proj(r[1]);
     refuseUnplanned(p);
-    const pin: Pin = { id: `pin_${++store.seq}`, part: body.part, point: body.point, status: 'working', author: body.author || 'You', messages: [{ who: body.author || 'You', text: body.text, at: now() }] };
+    const pin: Pin = { id: `pin_${++store.seq}`, part: body.part, point: body.point, status: 'working', author: body.author || 'You', messages: [{ who: body.author || 'You', text: body.text, at: now(), ...said() }] };
     p.pins = [...p.pins, pin];
     save();
     const job = startJob(['Reading the comment', 'Checking the research for this part', ...buildSteps], () => {
       const before = p.version;
-      const after = newVersion(p, `Pin: ${body.text}`.slice(0, 60));
+      const after = newVersion(p, `Pin: ${body.text}`.slice(0, 60), { source: 'comment', pin_id: pin.id, part: pin.part });
       p.pins = p.pins.map((x) => x.id === pin.id ? { ...x, status: 'waiting', before_version: before, after_version: after, messages: [...x.messages, { who: 'AI', text: `(mock) Changed ${body.part} as asked. Keep it?`, at: now() }] } : x);
       return { pin: pin.id, version: after };
     });
@@ -529,10 +539,10 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
   if ((r = m(/^\/api\/projects\/([^/]+)\/pins\/([^/]+)\/reply$/)) && method === 'POST') {
     const p = proj(r[1]); const pid = r[2];
     refuseUnplanned(p);
-    p.pins = p.pins.map((x) => x.id === pid ? { ...x, status: 'working', messages: [...x.messages, { who: 'You', text: body.text, at: now() }] } : x);
+    p.pins = p.pins.map((x) => x.id === pid ? { ...x, status: 'working', messages: [...x.messages, { who: 'You', text: body.text, at: now(), ...said() }] } : x);
     save();
     return startJob(['Reading the reply', ...buildSteps], () => {
-      const before = p.version; const after = newVersion(p, `Pin reply: ${body.text}`.slice(0, 60));
+      const before = p.version; const after = newVersion(p, `Pin reply: ${body.text}`.slice(0, 60), { source: 'comment', pin_id: pid, part: p.pins.find((x) => x.id === pid)?.part });
       p.pins = p.pins.map((x) => x.id === pid ? { ...x, status: 'waiting', before_version: before, after_version: after, messages: [...x.messages, { who: 'AI', text: '(mock) Made that change. Keep it?', at: now() }] } : x);
       return { version: after };
     });
@@ -552,7 +562,7 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
     const p: Store['projects'][string] = JSON.parse(JSON.stringify(src));
     Object.assign(p, {
       id, name, version: 0, versions: [], pins: [], model_url: null, glbs: {}, brief,
-      derived_from: { project: src.id, version, name: src.name },
+      derived_from: { project: src.id, version, name: src.name }, events: [], stack: [],
       draft: { stage: 'copying', job_id: null, research: !!body.research, scene: body.scene ?? null, error: null },
       discarded: false,
       messages: brief ? [{ who: 'You', text: brief, at: now() }] : [],
@@ -569,12 +579,12 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
       '• Ready for your review',
     ];
     const job = startJob(steps, () => {
-      newVersion(p, `Copied from ${src.name} v${version}`);
+      newVersion(p, `Copied from ${src.name} v${version}`, { source: 'copy' });
       let reply: string | undefined;
       if (brief) {
         reply = `(mock) Made the variant: “${brief}”. Rebuilt as v2.`;
         p.messages = [...p.messages, { who: 'AI', text: reply, at: now() }];
-        newVersion(p, brief.slice(0, 60));
+        newVersion(p, brief.slice(0, 60), { source: 'copy' });
       }
       p.draft = { ...p.draft!, stage: 'ready' };
       return { version: p.version, build_report: p.build_report, reply };
@@ -607,14 +617,31 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
   if ((r = m(/^\/api\/projects\/([^/]+)$/)) && method === 'DELETE') return deleteProject(proj(r[1]));
   if ((r = m(/^\/api\/projects\/([^/]+)\/undo$/)) && method === 'POST') {
     const p = proj(r[1]);
-    if (p.versions.length > 1) {
+    const stack = undoStack(p);
+    if (stack.length) {
       const gone = p.version;
-      p.versions = p.versions.slice(0, -1);
-      p.version = p.versions[p.versions.length - 1].n;
+      p.stack = stack.slice(0, -1);
+      p.version = stack[stack.length - 1];
       p.model_url = p.glbs[p.version];
       if (p.specs?.[p.version]) p.spec = JSON.parse(JSON.stringify(p.specs[p.version]));
+      p.events = [...(p.events ?? []), { kind: 'undo', at: now(), from: gone, to: p.version }];
       p.pins = p.pins.map((x) => (x.after_version === gone ? { ...x, status: 'open', after_version: null } : x));
     }
+    save();
+    return { project: strip(p) };
+  }
+  if ((r = m(/^\/api\/projects\/([^/]+)\/versions\/(\d+)\/restore$/)) && method === 'POST') {
+    const p = proj(r[1]);
+    const from = Number(r[2]);
+    const v = p.versions.find((x) => x.n === from);
+    if (!v) throw new HttpErr(404, `No version ${from}`);
+    if (from === p.version) throw new HttpErr(409, `v${from} is already the current version`);
+    const glb = p.glbs[from];
+    const spec = p.specs?.[from];
+    if (spec) p.spec = JSON.parse(JSON.stringify(spec));
+    const n = newVersion(p, `Restored v${from}`, { source: 'restore', from });
+    p.glbs[n] = glb ?? p.glbs[n];
+    p.model_url = p.glbs[n];
     save();
     return { project: strip(p) };
   }

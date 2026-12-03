@@ -170,10 +170,14 @@ h1.title { margin: 0; font-size: 24px; font-weight: 500; }
   position: absolute; z-index: 5; width: 300px; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 12px;
   padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.45; max-height: calc(100% - 24px); overflow-y: auto;
 }
-.popover .msg { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; }
-.popover .msg.ai { background: var(--bubble); }
-.popover .msg.me { background: var(--accent-bg); color: var(--accent-text); }
-.popover .msg.customer { background: var(--amber-bg); color: var(--amber-text); }
+.popover .msg, .comment-panel .msg { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; }
+.popover .msg.ai, .comment-panel .msg.ai { background: var(--bubble); }
+.popover .msg.me, .comment-panel .msg.me { background: var(--accent-bg); color: var(--accent-text); }
+.popover .msg.customer, .comment-panel .msg.customer { background: var(--amber-bg); color: var(--amber-text); }
+.comment-panel { flex: 1; min-height: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.comment-panel > * { flex-shrink: 0; }
+.history-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.viewing-old { display: flex; flex-direction: column; gap: 6px; margin: 12px 12px 0; padding: 10px; font-size: 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); }
 .level { height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12px; border: 1px solid var(--border-2); background: transparent; color: var(--text-soft); }
 .level.on { border-color: var(--accent); background: var(--accent-bg); color: var(--accent-text); }
 .station-dot {
