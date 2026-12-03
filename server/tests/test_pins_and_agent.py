@@ -1,3 +1,4 @@
+import base64
 import json
 
 from app.agent import ScriptedAgent, validate_research
@@ -136,3 +137,23 @@ def test_research_mode_saves_research_and_builds_nothing(make_client):
     assert agent.results[0][2] is True  # build tools are not available in research mode
     proj = c.get(f"/api/projects/{p['id']}").json()
     assert proj["research"]["subject"] == "PCG PC 303" and proj["version"] == 1
+
+
+def test_pin_picture_is_stored_and_sent_to_the_ai(make_client):
+    agent = ScriptedAgent([], reply="Seen.")
+    c = make_client(agent=agent)
+    p = create_ready(c)
+    up = c.post(f"/api/projects/{p['id']}/uploads", json={
+        "name": "view.jpg", "type": "image/jpeg", "data": base64.b64encode(b"\xff\xd8\xffjpg").decode()}).json()["attachment"]
+    body = c.post(f"/api/projects/{p['id']}/pins", json={
+        "part": "Roof__Searchlight", "text": "higher", "attachments": [up["id"]]}).json()
+    wait_job(c, body["job_id"])
+    pin = c.get(f"/api/projects/{p['id']}").json()["pins"][0]
+    assert pin["messages"][0]["attachments"][0]["id"] == up["id"]
+    assert [b["type"] for b in agent.prompts[0]] == ["text", "image", "text"]
+    assert "higher" in agent.prompts[0][-1]["text"]
+    # a reply without a picture sends no picture again, only its name
+    wait_job(c, c.post(f"/api/projects/{p['id']}/pins/{pin['id']}/reply", json={"text": "more"}).json()["job_id"])
+    assert isinstance(agent.prompts[1], str) and "view.jpg" in agent.prompts[1]
+    bad = c.post(f"/api/projects/{p['id']}/pins", json={"part": "Roof__Searchlight", "text": "x", "attachments": ["u_00000000"]})
+    assert bad.status_code == 400

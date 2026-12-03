@@ -90,13 +90,14 @@ export const api = {
     call<{ attachment: Attachment }>('POST', '/api/uploads', file),
   upload: (id: string, file: { name: string; type: string; data: string }) =>
     call<{ attachment: Attachment }>('POST', `/api/projects/${enc(id)}/uploads`, file),
-  addPin: (id: string, pin: { part: string; point: Vec3; text: string; author: string }) =>
+  addPin: (id: string, pin: { part: string; point: Vec3; text: string; author: string; attachments?: string[] }) =>
     call<{ pin: Pin; job_id: string }>('POST', `/api/projects/${enc(id)}/pins`, pin),
-  replyPin: (id: string, pinId: string, text: string) =>
-    call<{ job_id: string }>('POST', `/api/projects/${enc(id)}/pins/${enc(pinId)}/reply`, { text }),
+  replyPin: (id: string, pinId: string, text: string, attachments: string[] = []) =>
+    call<{ job_id: string }>('POST', `/api/projects/${enc(id)}/pins/${enc(pinId)}/reply`, { text, attachments }),
   setPinStatus: (id: string, pinId: string, status: 'open' | 'resolved') =>
     call<{ pin: Pin }>('PATCH', `/api/projects/${enc(id)}/pins/${enc(pinId)}`, { status }),
   undo: (id: string) => call<{ project: Project }>('POST', `/api/projects/${enc(id)}/undo`),
+  restore: (id: string, n: number) => call<{ project: Project }>('POST', `/api/projects/${enc(id)}/versions/${n}/restore`),
   /** Rename a project or file it under a category; no rebuild. */
   patchProject: (id: string, fields: { category?: string; name?: string }) =>
     call<{ project: Project }>('PATCH', `/api/projects/${enc(id)}`, fields),

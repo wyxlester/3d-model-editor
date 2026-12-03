@@ -288,8 +288,10 @@ class AgentSession:
 
     def __init__(self, store: ProjectStore, builds: Builds, catalog: Catalog, pid: str,
                  log: Log, repo_root: Path, pin_id: str | None = None, mode: str = "build",
-                 module: str | None = None):
+                 module: str | None = None, origin: dict | None = None):
         self.mode = mode
+        # How the versions this turn builds are recorded in the history.
+        self.origin = origin or {"source": "chat"}
         # Scoped chat (contract §6): when set, every spec change must stay inside this crew module.
         self.module = module
         self.store, self.builds, self.catalog = store, builds, catalog
@@ -673,7 +675,7 @@ class AgentSession:
     def t_rebuild(self) -> dict:
         before = self.built_spec
         summary = summarise_change(before, self.spec, "AI edit")
-        n, report = self.builds.build(self.pid, copy.deepcopy(self.spec), summary, self.log)
+        n, report = self.builds.build(self.pid, copy.deepcopy(self.spec), summary, self.log, self.origin)
         self.built_versions.append(n)
         if report.get("ok"):
             self.version = n

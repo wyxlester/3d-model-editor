@@ -426,10 +426,11 @@ it on every page, so work carries on, and is reported, while the user is on anot
 | POST `/api/uploads` | same as below, before there is a project (Home) | `{"attachment"}`; copied into the project when a chat there names it |
 | POST `/api/projects/{id}/uploads` | `{"name","type","data"}` (`data` is base64; see Attachments) | `{"attachment"}` |
 | POST `/api/projects/{id}/chat` | `{"message","mode":"build|research","attachments"?:[upload id],"module"?:crew module id (or `placement`, an alias of `equipment`)}` | `{"job_id"}` |
-| POST `/api/projects/{id}/pins` | `{"part","point":[x,y,z],"text","author"}` | `{"pin","job_id"}` |
-| POST `/api/projects/{id}/pins/{pin_id}/reply` | `{"text"}` | `{"job_id"}` |
+| POST `/api/projects/{id}/pins` | `{"part","point":[x,y,z],"text","author","attachments"?:[upload id]}` | `{"pin","job_id"}` |
+| POST `/api/projects/{id}/pins/{pin_id}/reply` | `{"text","attachments"?:[upload id]}` | `{"job_id"}` |
 | PATCH `/api/projects/{id}/pins/{pin_id}` | `{"status":"open|resolved"}` | `{"pin"}` |
 | POST `/api/projects/{id}/undo` | | `{"project"}`: back to the version `Project.undo_to` names (ships and crew alike); nothing to undo is a no-op |
+| POST `/api/projects/{id}/versions/{n}/restore` | | `{"project"}`: a new version that is a copy of version `n` (not rebuilt; nothing is removed). 404 no such version, 400 it failed to build, 409 it is already current or a job on the project is queued or running |
 | PATCH `/api/projects/{id}` | `{"category"?,"name"?}` (1–60 characters each) | `{"project"}`; no new version |
 | POST `/api/projects/{id}/variants` | `{"name"?,"version"?,"brief"?,"research"?:bool,"scene"?}` | `{"project","job_id"}` (below) |
 | POST `/api/projects/{id}/approve` | | `{"project","scene":{"id","missing_stations"}|null}` |
@@ -450,7 +451,8 @@ it on every page, so work carries on, and is reported, while the user is on anot
 ```json
 {
   "id": "p_ab12", "kind": "ship", "name": "Container ship", "base": "container",
-  "version": 3, "spec": {}, "versions": [{"n": 3, "at": "...", "summary": "...", "ok": true}],
+  "version": 3, "spec": {}, "versions": [{"n": 3, "at": "...", "summary": "...", "ok": true, "source": "comment", "pin_id": "pin_1", "part": "Roof__Searchlight"}],
+  "events": [{"kind": "undo", "at": "...", "from": 3, "to": 2}],
   "model_url": "/api/projects/p_ab12/versions/3/model.glb",
   "parts": [ /* parts.json of the current version */ ],
   "build_report": {},
@@ -465,6 +467,11 @@ it on every page, so work carries on, and is reported, while the user is on anot
   "can_undo": true, "undo_to": 2
 }
 ```
+
+A version's `source` says how it was made: `first`, `copy`, `plan`, `research`, `comment` (with
+`pin_id` and `part`), `chat`, `edit` (a direct edit; `part` when it touched one part) or `restore`
+(with `from`). Versions built before this was recorded have no `source`. Undo keeps every version
+and adds an entry to `events`; undos from before `events` existed are not known.
 
 `undo_to` is the version Undo returns to (null when `can_undo` is false). It is not always the
 version number below: after an undo, the next change is undone back to the version shown before it.
@@ -560,6 +567,10 @@ text. Accepted types and limits (the model's own limits):
 
 Anything else is refused with 400 and a sentence saying what to do (e.g. save a Word file as PDF).
 Uploads go to a cloud LLM with the message, so the public-sources-only rule applies to them too.
+
+A pin message may carry `"attachments": [Attachment]`, like a chat message. The ship screen attaches
+a picture of the user's view (`view.jpg`) to a comment and to a reply; only the newest message's
+pictures are sent to the AI, earlier ones are named.
 
 The pin `point` is in **glTF/three.js coordinates** (Y-up), because that is where the click
 happened; `part` is the clicked mesh's node name.

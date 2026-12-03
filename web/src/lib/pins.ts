@@ -23,12 +23,3 @@ export function shortTime(iso: string | null | undefined): string {
   const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   return `${day}, ${time}`;
 }
-
-/** Pins numbered as created (the number on the model), split into still-open and resolved. */
-export function groupPins(pins: Pin[]): { open: { pin: Pin; n: number }[]; resolved: { pin: Pin; n: number }[] } {
-  const numbered = pins.map((pin, i) => ({ pin, n: i + 1 }));
-  return {
-    open: numbered.filter((x) => x.pin.status !== 'resolved'),
-    resolved: numbered.filter((x) => x.pin.status === 'resolved'),
-  };
-}

@@ -11,7 +11,7 @@ class Builds:
         self.store = store
         self.runner = runner
 
-    def build(self, pid: str, spec: dict, summary: str, log: Log) -> tuple[int, dict]:
+    def build(self, pid: str, spec: dict, summary: str, log: Log, origin: dict | None = None) -> tuple[int, dict]:
         kind = self.store.load(pid)["kind"]
         n, out_dir = self.store.reserve_version(pid)
         spec_path = out_dir / "spec.json"
@@ -19,7 +19,7 @@ class Builds:
         log(f"• Building version {n} in Blender: {summary}")
         report = self.runner.build(kind, spec_path, out_dir, log)
         atomic_write_json(out_dir / "build_report.json", report)  # normalised copy
-        self.store.record_version(pid, n, report, summary)
+        self.store.record_version(pid, n, report, summary, origin)
         log(built_line(n, report))
         for e in report.get("errors", []):
             log(f"error: {e}")

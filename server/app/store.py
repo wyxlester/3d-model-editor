@@ -132,7 +132,7 @@ class ProjectStore:
         variant was asked to change (one field, Lester 29 Oct). `category` is where it is filed."""
         pid = "p_" + uuid.uuid4().hex[:8]
         project = {"id": pid, "kind": kind, "name": name, "base": base, "version": 0,
-                   "versions": [], "undo_stack": [], "pins": [], "messages": [],
+                   "versions": [], "undo_stack": [], "events": [], "pins": [], "messages": [],
                    "research": copy.deepcopy(research), "research_rev": 0, "design_plan": None,
                    "derived_from": derived_from, "brief": brief,
                    "draft": draft, "discarded": False, "category": category,
@@ -195,11 +195,13 @@ class ProjectStore:
             d.mkdir(parents=True, exist_ok=False)
             return n, d
 
-    def record_version(self, pid: str, n: int, report: dict, summary: str) -> dict:
-        """Append version n to the history; make it current if it built (or nothing is)."""
+    def record_version(self, pid: str, n: int, report: dict, summary: str,
+                       origin: dict | None = None) -> dict:
+        """Append version n to the history; make it current if it built (or nothing is). `origin`
+        says how it came about (contract: source, and pin_id / part / from where they apply)."""
         with self.edit(pid) as project:
             project["versions"].append({"n": n, "at": now_iso(), "summary": summary,
-                                        "ok": bool(report.get("ok"))})
+                                        "ok": bool(report.get("ok")), **(origin or {})})
             if report.get("ok") or not project["version"]:
                 if project["version"]:
                     project["undo_stack"].append(project["version"])
@@ -227,8 +229,20 @@ class ProjectStore:
     def undo(self, pid: str) -> dict:
         with self.edit(pid) as project:
             if project["undo_stack"]:
+                gone = project["version"]
                 project["version"] = project["undo_stack"].pop()
+                project.setdefault("events", []).append(
+                    {"kind": "undo", "at": now_iso(), "from": gone, "to": project["version"]})
         return project
+
+    def restore(self, pid: str, n: int) -> int:
+        """Bring version n back as a new version: its files are copied, nothing is rebuilt and
+        nothing in the history is removed."""
+        n_new, out = self.reserve_version(pid)
+        shutil.copytree(self.version_dir(pid, n), out, dirs_exist_ok=True)
+        self.record_version(pid, n_new, self.report(pid, n_new) or {"ok": True}, f"Restored v{n}",
+                            {"source": "restore", "from": n})
+        return n_new
 
     # ---- API shapes -------------------------------------------------------------------
     def api_project(self, pid: str) -> dict:
@@ -245,7 +259,7 @@ class ProjectStore:
         return {
             "id": p["id"], "kind": p["kind"], "name": p["name"], "base": p["base"],
             "version": n, "spec": spec,
-            "versions": p["versions"],
+            "versions": p["versions"], "events": p.get("events", []),
             "model_url": f"/api/projects/{pid}/versions/{n}/model.glb" if n else None,
             "parts": self.parts(pid, n),
             "build_report": self.report(pid, n) or {},
@@ -323,11 +337,13 @@ class ProjectStore:
             atomic_write_json(d / f"{uid}.json", meta)
         return meta, (d / Path(meta["url"]).name).read_bytes()
 
-    def add_pin(self, pid: str, part: str, point: list, text: str, author: str) -> dict:
+    def add_pin(self, pid: str, part: str, point: list, text: str, author: str,
+                attachments: list[dict] | None = None) -> dict:
+        extra = {"attachments": attachments} if attachments else {}
         with self.edit(pid) as project:
             pin = {"id": f"pin_{len(project['pins']) + 1}_{uuid.uuid4().hex[:4]}", "part": part,
                    "point": point, "status": "working", "author": author,
-                   "messages": [{"who": author, "text": text, "at": now_iso()}],
+                   "messages": [{"who": author, "text": text, "at": now_iso(), **extra}],
                    "before_version": project["version"], "after_version": None}
             project["pins"].append(pin)
         return pin
@@ -339,14 +355,16 @@ class ProjectStore:
         raise NotFound(pin_id)
 
     def update_pin(self, pid: str, pin_id: str, *, status: str | None = None,
-                   message: tuple[str, str] | None = None, **fields: Any) -> dict:
+                   message: tuple[str, str] | None = None, attachments: list[dict] | None = None,
+                   **fields: Any) -> dict:
         with self.edit(pid) as project:
             for pin in project["pins"]:
                 if pin["id"] == pin_id:
                     if status:
                         pin["status"] = status
                     if message:
-                        pin["messages"].append({"who": message[0], "text": message[1], "at": now_iso()})
+                        extra = {"attachments": attachments} if attachments else {}
+                        pin["messages"].append({"who": message[0], "text": message[1], "at": now_iso(), **extra})
                     pin.update(fields)
                     return pin
         raise NotFound(pin_id)
