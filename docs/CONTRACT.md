@@ -387,7 +387,8 @@ returns 0 on failure (library: `unreal-automation-runner-exits-zero-on-failed-te
 
 Every body is JSON. Long work returns `{"job_id"}`; poll `GET /api/jobs/{id}`, which returns
 `{"id","status":"queued|running|done|error","log":[str],"result":any,"error":str|null,
-"project":str|null,"label":str}`. `label` says what the job is for people ("Chat: make the hull
+"project":str|null,"label":str}`. A job that finished before a server restart is
+answered from its project's saved log, with `result` null; one cut off mid-run is 404. `label` says what the job is for people ("Chat: make the hull
 red", "Comment on Roof › Searchlight").
 Log lines that start with `• ` are milestones written for people ("• Building version 2 in
 Blender: …", "• AI: …", "• Changing hull color"); the web app shows them as the progress feed.
@@ -396,7 +397,8 @@ first, so the `• ` lines of a long job (a plan build's versions) stay.
 
 **Several models at once.** Jobs on different projects run side by side (Blender itself still
 builds one model at a time). Jobs on the same project run one after another, in the order sent,
-so a second change starts from the first one's result; until its turn a job is `queued`.
+so a second change starts from the first one's result; until its turn a job is `queued`. A job
+that had to wait logs `Started` when its turn comes.
 `GET /api/jobs` returns `{"jobs": [{"id","kind","label","project","project_name","project_kind",
 "status","last","error","created","finished"}]}`: every job queued or running, and every job that
 finished in the last 5 minutes, oldest first. `last` is the latest `• ` line. The web app polls
@@ -412,13 +414,14 @@ it on every page, so work carries on, and is reported, while the user is on anot
 | POST `/api/projects/{id}/design-plan/approve` | | `{"job_id"}`: builds a `custom` ship from its draft plan; 409 with a sentence when there is no current draft |
 | PATCH `/api/projects/{id}/design-plan` | `{"params":{param: value or null}}` | `{"project"}`: the user's own plan values (§12, Review); 409 unless the plan is a draft |
 | PATCH `/api/projects/{id}/research/excluded` | `{"excluded_sources":[source id]}` | `{"project"}`: sources the user crossed out (§12, Review) |
+| PATCH `/api/projects/{id}/research/accepted` | `{"claim": claim text, "accepted": bool}` | `{"project"}`: a claim the user takes as it stands (§12, Review) |
 | POST `/api/projects/{id}/research/apply` | | `{"job_id"}`: the AI brings a catalog ship's model in line with its research (§12, Updating the model from the research); 409 with a sentence for a custom ship, a ship with no research or no model yet |
 | GET `/api/projects/{id}/research/history` | | `[{"n","at","subject","verdict","sources","claims"}]` |
 | GET `/api/projects/{id}/research/history/{n}` | | `{"n","at","research"}` |
 | GET `/api/projects/{id}/materials` | | `[{"id","kind":"search\|page","title","at","chars","source"}]` |
 | GET `/api/projects/{id}/materials/{mid}` | | the same with `"text"` |
 | GET `/api/projects/{id}/logs` | | `[{"id","kind","label","status","error","created","finished","log"}]` |
-| GET `/api/projects/{id}/research/export.pdf\|pptx\|json` | | the research report as a download (§12, Export) |
+| GET `/api/projects/{id}/research/export.pdf\|pptx\|json` | | the research report (§12, Export): `pdf` is served `inline` to preview in the browser, the others as downloads |
 | GET `/api/projects/{id}` | | `Project` (below) |
 | GET `/api/projects/{id}/versions/{n}/model.glb` | | the GLB |
 | GET `/api/projects/{id}/versions/{n}/parts.json` | | the parts list |
@@ -431,7 +434,7 @@ it on every page, so work carries on, and is reported, while the user is on anot
 | PATCH `/api/projects/{id}/pins/{pin_id}` | `{"status":"open|resolved"}` | `{"pin"}` |
 | POST `/api/projects/{id}/undo` | | `{"project"}`: back to the version `Project.undo_to` names (ships and crew alike); nothing to undo is a no-op |
 | POST `/api/projects/{id}/versions/{n}/restore` | | `{"project"}`: a new version that is a copy of version `n` (not rebuilt; nothing is removed). 404 no such version, 400 it failed to build, 409 it is already current or a job on the project is queued or running |
-| PATCH `/api/projects/{id}` | `{"category"?,"name"?}` (1–60 characters each) | `{"project"}`; no new version |
+| PATCH `/api/projects/{id}` | `{"category"?,"name"?}` (1–60 characters each), `"pinned"?: bool` | `{"project"}`; no new version |
 | POST `/api/projects/{id}/variants` | `{"name"?,"version"?,"brief"?,"research"?:bool,"scene"?}` | `{"project","job_id"}` (below) |
 | POST `/api/projects/{id}/approve` | | `{"project","scene":{"id","missing_stations"}|null}` |
 | POST `/api/projects/{id}/discard` | | `{"project"}` |
@@ -489,6 +492,9 @@ after that a stale plan never blocks edits, it only offers a rebuild through app
 approved, `"draft": {"stage": "copying|researching|changing|ready|failed", "job_id", "research":
 bool, "scene": str|null, "error": str|null}`; otherwise `draft` is null. `discarded` is true for
 a discarded draft. `ProjectSummary` carries `derived_from`, `draft` and `discarded` too.
+
+`pinned` (on `ProjectSummary`) keeps a project to hand in the ship library. Setting it leaves
+`updated` as it was. A variant starts unpinned.
 
 `category` (on `Project` and `ProjectSummary`) is a label for finding things: a new project takes
 its catalog base's category, a variant its source's, and a project with none is shown in its
@@ -646,7 +652,7 @@ Optional keys on the research record, modelled on the dossier's `references.json
   photo's provenance; Close-ups shows the crops beside their source photo and what they prove.
 
 `status` is one of: Official, Photographed, Photo reading, Inference, Comparison only,
-Secondary lead, Unverified (a claim may combine two with " + "). The server validates this
+Secondary lead, Unverified, Your value (the user gave it; a claim may combine two with " + "). The server validates this
 shape and returns errors to the AI rather than saving a malformed record.
 
 ### Review (the user's say before a ship is built)
@@ -655,6 +661,9 @@ shape and returns errors to the AI rather than saving a malformed record.
   in the research, marked; every research turn is told not to rest any claim, number or design-plan
   value on them alone. Changing the list counts as a research change: `research_rev` goes up, so a
   draft plan must be redrafted and an approved one goes stale (§5).
+- **Accepting a claim.** `project.accepted_claims` holds `{claim, value, unit}` for weakly evidenced
+  claims the user took as they stand. It only takes them off the "to confirm" count: the research,
+  its evidence labels and `research_rev` do not change. A new value needs accepting again.
 - **The user's own plan values.** `design_plan.user_params` holds values the user set for the draft
   plan's params: lengths in metres (more than 0), other numbers, and `[r, g, b]` 0-1 colours, within
   the custom builder's documented ranges. Text choices and lists (bow form, tiers) are changed by

@@ -10,6 +10,7 @@ import { ResearchMaterials, ResearchVersions } from '../components/ResearchRecor
 import { ResearchLive } from '../components/ResearchLive';
 import { useWatchedJobs } from '../components/ActivityFeed';
 import { hexToLinear } from '../lib/describe';
+import { isAccepted, isWeak, needsConfirming, toConfirmCount } from '../lib/claims';
 import { claimUsed, linearToHex, planRows, type PlanRow } from '../lib/planValues';
 import { remember, useJobs, useProject } from '../hooks';
 import { awaitingApproval, buildTabLabel, canApprove, isCustomShip, planNotice, planState, planStatusLabel, researchUpdate, summaryLine } from '../lib/designPlan';
@@ -18,14 +19,13 @@ import { paths } from '../lib/routing';
 import { boxText, photoStatus, provenanceRows } from '../lib/photos';
 import { PhotoInspector, type InspectTarget } from '../components/PhotoInspector';
 import { CloseupsTab, PhotosTab } from './ResearchPhotos';
-import type { Attachment, Project, Research } from '../types';
+import type { AcceptedClaim, Attachment, Project, Research } from '../types';
 import type { ResearchStart } from './ProjectPicker';
 
 type Sec = 'summary' | 'photos' | 'platform' | 'closeups' | 'articulation' | 'plan' | 'questions' | 'sources' | 'read' | 'versions';
 type Sel = { kind: 'claim'; i: number } | { kind: 'source'; i: number } | { kind: 'photo'; i: number } | { kind: 'closeup'; i: number } | { kind: 'question'; i: number } | null;
 
-const LEGEND = ['Official', 'Photographed', 'Photo reading', 'Inference', 'Comparison only', 'Secondary lead', 'Unverified'];
-const WEAK = (s: string) => /Unverified|Secondary lead|Inference/.test(s);
+const LEGEND = ['Official', 'Photographed', 'Photo reading', 'Inference', 'Comparison only', 'Secondary lead', 'Unverified', 'Your value'];
 
 export function ShipResearch() {
   const { id } = useParams();
@@ -61,7 +61,15 @@ export function ShipResearch() {
     const next = excludedIds.includes(sid) ? excludedIds.filter((x) => x !== sid) : [...excludedIds, sid];
     try { setProject((await api.setExcludedSources(id!, next)).project); } catch (e) { setExcludeErr(errorText(e)); }
   };
+  const accepted = project?.accepted_claims ?? [];
+  const [acceptErr, setAcceptErr] = useState<string | null>(null);
+  const setAccepted = async (claim: string, on: boolean) => {
+    setAcceptErr(null);
+    try { setProject((await api.setClaimAccepted(id!, claim, on)).project); } catch (e) { setAcceptErr(errorText(e)); }
+  };
   const [planErr, setPlanErr] = useState<string | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { if (sel) panel.current?.scrollTo({ top: 0 }); }, [sel]);
   const [inspect, setInspect] = useState<{ target: InspectTarget; order: string[] } | null>(null);
   useEffect(() => { if (id) remember('ship', id); }, [id]);
 
@@ -139,13 +147,12 @@ export function ShipResearch() {
         <div className="topbar-right" style={{ gap: 8 }}>
           {r ? <span className="chip green" style={{ fontSize: 12, padding: '4px 10px' }}>Research assembled</span>
             : <span className="chip amber" style={{ fontSize: 12, padding: '4px 10px' }}>No research yet</span>}
-          {r && (r.claims ?? []).some((c) => /Unverified/.test(c.status)) && (
-            <span className="chip amber" style={{ fontSize: 12, padding: '4px 10px' }}>{(r.claims ?? []).filter((c) => /Unverified/.test(c.status)).length} unverified claims</span>
+          {r && toConfirmCount(r.claims, accepted) > 0 && (
+            <span className="chip amber" style={{ fontSize: 12, padding: '4px 10px' }}>{toConfirmCount(r.claims, accepted)} to confirm</span>
           )}
           {r && id && <>
-            <a className="btn sm" href={researchExportUrl(id, 'pdf')} download title="Download the research report as a PDF">PDF</a>
-            <a className="btn sm" href={researchExportUrl(id, 'pptx')} download title="Download the research report as a PowerPoint deck">PowerPoint</a>
-            <a className="btn sm" href={researchExportUrl(id, 'json')} download title="Download the research record as JSON">JSON</a>
+            <a className="btn sm" href={researchExportUrl(id, 'pdf')} target="_blank" rel="noopener" title="Open the research report in a new tab; download it from there">Preview report</a>
+            <a className="btn sm" href={researchExportUrl(id, 'pptx')} download title="Download the research report as a PowerPoint deck">Download PowerPoint</a>
           </>}
           {update !== 'none' && (
             <button className={`btn ${update === 'behind' ? 'primary' : ''}`} style={{ height: 34, borderRadius: 8 }} disabled={anyWork}
@@ -189,10 +196,10 @@ export function ShipResearch() {
             <>
               {/* Photographs can arrive before the findings: until there is a verdict, the steps stay in full view. */}
               <ResearchLive sections={liveSections} since={since} full={!r.summary?.verdict} above />
-              <SectionNav r={r} sec={sec} setSec={(s) => { setSec(s); setSel(null); }} />
-              {sec === 'summary' && <Summary r={r} />}
+              <SectionNav accepted={accepted} r={r} sec={sec} setSec={(s) => { setSec(s); setSel(null); }} />
+              {sec === 'summary' && <Summary r={r} accepted={accepted} />}
               {sec === 'photos' && <PhotosTab r={r} subject={subject} selected={sel?.kind === 'photo' ? selectedId : null} onSelect={selPhoto} onInspect={openInspect} onAsk={(m) => void ask(m)} busy={anyWork} />}
-              {sec === 'platform' && <Claims r={r} sel={sel} setSel={setSel} excluded={excludedIds} />}
+              {sec === 'platform' && <Claims accepted={accepted} r={r} sel={sel} setSel={setSel} excluded={excludedIds} />}
               {sec === 'closeups' && <CloseupsTab r={r} subject={subject} selected={sel?.kind === 'closeup' ? selectedId : null} onSelect={selCrop} onInspect={openInspect} onAsk={(m) => void ask(m)} busy={anyWork} />}
               {sec === 'articulation' && <Articulation r={r} id={id!} />}
               {sec === 'plan' && <NotInContract what="The build plan with acceptance checks" have={(r.plan ?? []).length > 0}>
@@ -221,14 +228,14 @@ export function ShipResearch() {
         </main>
 
         {custom && project ? (
-          <aside className="side right scroll" style={{ width: 400, padding: 16, gap: 12 }}>
+          <aside ref={panel} className="side right scroll" style={{ width: 400, padding: 16, gap: 12 }}>
             <PlanPanel project={project} busy={anyWork} error={planErr} onApprove={() => void approve()} onAsk={(m) => void ask(m)}
               onChange={setProject}
-              detail={r && sel ? <DetailPanel r={r} sel={sel} onAsk={ask} busy={busy} onInspect={inspectFromPanel} /> : null} />
+              detail={r && sel ? <DetailPanel accepted={accepted} onAccept={setAccepted} acceptError={acceptErr} r={r} sel={sel} onAsk={ask} busy={busy} onInspect={inspectFromPanel} /> : null} />
           </aside>
         ) : (
           <aside className="side right scroll" style={{ width: 300, padding: 16, gap: 14 }}>
-            {r ? <DetailPanel r={r} sel={sel} onAsk={ask} busy={busy} onInspect={inspectFromPanel} /> : <span className="faint">Details of a selected claim, photograph, close-up or question show here.</span>}
+            {r ? <DetailPanel accepted={accepted} onAccept={setAccepted} acceptError={acceptErr} r={r} sel={sel} onAsk={ask} busy={busy} onInspect={inspectFromPanel} /> : <span className="faint">Details of a selected claim, photograph, close-up or question show here.</span>}
           </aside>
         )}
       </div>
@@ -263,6 +270,8 @@ function PlanPanel({ project, busy, error, onApprove, onAsk, onChange, detail }:
   const redraft = st === 'none' ? 'Draft the design plan' : 'Redraft the design plan';
   return (
     <>
+      {/* What was just clicked goes first: below the whole plan it was out of sight. */}
+      {detail && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>{detail}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ fontWeight: 500, fontSize: 15 }}>Design plan</span>
         <span className={`chip ${chip.tone}`}>{chip.text}</span>
@@ -285,7 +294,6 @@ function PlanPanel({ project, busy, error, onApprove, onAsk, onChange, detail }:
         </div>
       )}
       {plan?.spec && <PlanValues project={project} editable={st === 'draft' && !busy} onChange={onChange} />}
-      {detail && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, borderTop: '1px solid var(--border)', paddingTop: 12 }}>{detail}</div>}
       <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12 }}>
         {error && <span className="bad" role="alert" style={{ fontSize: 12, lineHeight: 1.5 }}>{error}</span>}
         {st === 'approved' && project.plan_built ? (
@@ -331,12 +339,12 @@ function EmptyResearch({ project, onRun, busy }: { project: Project; onRun: (m: 
   );
 }
 
-function SectionNav({ r, sec, setSec }: { r: Research; sec: Sec; setSec: (s: Sec) => void }) {
-  const weak = (r.claims ?? []).filter((c) => WEAK(c.status)).length;
+function SectionNav({ r, sec, setSec, accepted }: { accepted: AcceptedClaim[]; r: Research; sec: Sec; setSec: (s: Sec) => void }) {
+  const weak = toConfirmCount(r.claims, accepted);
   const secs: [Sec, string, string, string, string][] = [
     ['summary', '00', 'Summary', '', ''],
     ['photos', '01', 'Photographs', r.photos?.length ? String(r.photo_count ?? r.photos.length) : '', 'var(--text-2)'],
-    ['platform', '02', 'Platform evidence', weak ? `${weak} open` : String(r.claims?.length ?? 0), weak ? 'var(--red-text)' : 'var(--text-2)'],
+    ['platform', '02', 'Platform evidence', weak ? `${weak} to confirm` : String(r.claims?.length ?? 0), weak ? 'var(--amber-text)' : 'var(--text-2)'],
     ['closeups', '03', 'Close-ups', r.closeups?.length ? String(r.closeups.length) : '', 'var(--text-2)'],
     ['articulation', '04', 'Articulation', String(r.articulation?.length ?? 0), 'var(--text-2)'],
     ['plan', '05', 'Build plan', r.plan?.length ? String(r.plan.length) : '', 'var(--text-2)'],
@@ -366,13 +374,13 @@ function Head({ n, eyebrow, title, sub }: { n: string; eyebrow: string; title: s
   );
 }
 
-function Summary({ r }: { r: Research }) {
+function Summary({ r, accepted }: { r: Research; accepted: AcceptedClaim[] }) {
   const claims = r.claims ?? [];
-  const unverified = claims.filter((c) => /Unverified/.test(c.status)).length;
+  const weak = toConfirmCount(claims, accepted);
   const stats: [string, string, boolean][] = [
     [String(r.sources?.length ?? 0), 'sources, each labelled with what it may prove', false],
     [String(claims.length), 'claims about the vessel', false],
-    [String(unverified), 'claims still unverified', unverified > 0],
+    [String(weak), 'claims to confirm (weak evidence)', weak > 0],
     [String(r.open_questions?.length ?? 0), 'open questions that need a person, not a search', false],
   ];
   return (
@@ -384,7 +392,7 @@ function Summary({ r }: { r: Research }) {
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
         {stats.map(([v, l, alert]) => (
-          <div key={l} className="card"><div style={{ fontSize: 26, fontWeight: 500, color: alert ? 'var(--red-text)' : undefined }}>{v}</div><div className="muted" style={{ fontSize: 12 }}>{l}</div></div>
+          <div key={l} className="card"><div style={{ fontSize: 26, fontWeight: 500, color: alert ? 'var(--amber-text)' : undefined }}>{v}</div><div className="muted" style={{ fontSize: 12 }}>{l}</div></div>
         ))}
       </div>
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6, lineHeight: 1.55 }}>
@@ -410,28 +418,45 @@ function NotInContract({ what, have, children }: { what: string; have: boolean; 
 
 const sourcesText = (s: string[] | string | undefined) => (Array.isArray(s) ? s.join(', ') : s ?? '');
 
-function Claims({ r, sel, setSel, excluded = [] }: { r: Research; sel: Sel; setSel: (s: Sel) => void; excluded?: string[] }) {
+function Claims({ r, sel, setSel, accepted, excluded = [] }: { accepted: AcceptedClaim[]; r: Research; sel: Sel; setSel: (s: Sel) => void; excluded?: string[] }) {
   const cols = 'minmax(0, 1.1fr) 130px 120px minmax(0, 1.2fr)';
+  const [onlyWeak, setOnlyWeak] = useState(false);
+  const all = r.claims ?? [];
+  const weak = toConfirmCount(all, accepted);
+  const filtering = onlyWeak && weak > 0;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <Head n="02" eyebrow="Platform evidence" title="What the evidence establishes" sub="Every finding is labelled by how we know it, and says what it means for the model. Click a row to see its sources." />
+      {weak > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <span style={{ color: 'var(--amber-text)' }}>{weak} to confirm: unverified, inferred or from a secondary source.</span>
+          <button className="btn sm" aria-pressed={filtering} onClick={() => setOnlyWeak(!filtering)}>
+            {filtering ? `Show all ${all.length}` : weak === 1 ? 'Show only this one' : `Show only these ${weak}`}
+          </button>
+        </div>
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: cols, gap: 12, padding: '8px 12px', fontSize: 12, color: 'var(--text-3)', borderBottom: '1px solid var(--border)' }}>
         <span>Claim</span><span>Status</span><span>Sources</span><span>Consequence for the model</span>
       </div>
-      {(r.claims ?? []).map((c, i) => {
+      {all.map((c, i) => {
+        const flagged = needsConfirming(c, accepted);
+        if (filtering && !flagged) return null; // i stays the claim's own index, so selection holds
         const on = sel?.kind === 'claim' && sel.i === i;
         return (
-          <button key={i} onClick={() => setSel({ kind: 'claim', i })} style={{ display: 'grid', gridTemplateColumns: cols, gap: 12, padding: 12, border: 0, borderBottom: '1px solid var(--bubble)', fontSize: 13, lineHeight: 1.5, textAlign: 'left', color: 'var(--text)', background: on ? 'var(--accent-bg)' : 'transparent' }}>
+          <button key={i} onClick={() => setSel({ kind: 'claim', i })} style={{ display: 'grid', gridTemplateColumns: cols, gap: 12, padding: 12, border: 0, borderBottom: '1px solid var(--bubble)', fontSize: 13, lineHeight: 1.5, textAlign: 'left', color: 'var(--text)', background: on ? 'var(--accent-bg)' : 'transparent', boxShadow: flagged ? 'inset 3px 0 0 var(--amber)' : undefined }}>
             <span style={{ fontWeight: 500 }} className={claimUsed(c, excluded) ? undefined : 'struck'}
               title={claimUsed(c, excluded) ? undefined : 'Not used: every source it cites is crossed out'}>
               {c.claim}{c.value != null && c.value !== '' ? `: ${String(c.value)}${c.unit ? ` ${c.unit}` : ''}` : ''}</span>
-            <span style={{ justifySelf: 'start' }}><EvidenceChip status={c.status} /></span>
+            <span style={{ justifySelf: 'start', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+              <EvidenceChip status={c.status} />
+              {isWeak(c.status) && isAccepted(c, accepted) && <span className="faint" style={{ fontSize: 11 }}>✓ Accepted by you</span>}
+            </span>
             <span className="mono muted" style={{ fontSize: 12 }}>{sourcesText(c.sources) || '—'}</span>
             <span className="muted">{c.consequence_for_model}</span>
           </button>
         );
       })}
-      {!(r.claims ?? []).length && <span className="faint">No claims recorded.</span>}
+      {!all.length && <span className="faint">No claims recorded.</span>}
     </div>
   );
 }
@@ -496,17 +521,19 @@ function Sources({ r, excluded, onExclude }: { r: Research; excluded: Record<str
   );
 }
 
-function DetailPanel({ r, sel, onAsk, busy, onInspect }: { r: Research; sel: Sel; onAsk: (m: string) => void; busy: boolean; onInspect: (t: InspectTarget) => void }) {
+function DetailPanel({ r, sel, onAsk, busy, onInspect, accepted, onAccept, acceptError }: { accepted: AcceptedClaim[]; onAccept: (claim: string, on: boolean) => void; acceptError: string | null; r: Research; sel: Sel; onAsk: (m: string) => void; busy: boolean; onInspect: (t: InspectTarget) => void }) {
   const [value, setValue] = useState('');
   let kind = 'Selected finding', title = 'Pick a claim, photograph, close-up or question', rows: [string, string][] = [], actions: [string, string][] = [];
   let answerFor: string | null = null;
+  let accept: { claim: string; done: boolean } | null = null;
   let inspect: { label: string; t: InspectTarget }[] = [];
   if (sel?.kind === 'claim') {
     const c = r.claims?.[sel.i];
     if (c) {
       title = c.claim;
       rows = [['Status', c.status], ['Sources', sourcesText(c.sources) || 'None'], ['Consequence', c.consequence_for_model ?? '']];
-      if (WEAK(c.status)) { answerFor = c.claim; actions = [['Search again', `Search again for evidence on: ${c.claim}`]]; }
+      if (isWeak(c.status)) accept = { claim: c.claim, done: isAccepted(c, accepted) };
+      if (needsConfirming(c, accepted)) { answerFor = c.claim; actions = [['Search again', `Search again for evidence on: ${c.claim}`]]; }
       else actions = [['Challenge this', `Challenge this claim and recheck its sources: ${c.claim}`]];
     }
   } else if (sel?.kind === 'photo') {
@@ -540,11 +567,20 @@ function DetailPanel({ r, sel, onAsk, busy, onInspect }: { r: Research; sel: Sel
       <span style={{ fontSize: 16, fontWeight: 500, lineHeight: 1.4 }}>{title}</span>
       {inspect.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{inspect.map((x) => <button key={x.label} className="btn sm" onClick={() => onInspect(x.t)}>{x.label}</button>)}</div>}
       {rows.length > 0 && <div className="kv" style={{ gridTemplateColumns: '96px minmax(0, 1fr)', lineHeight: 1.45 }}>{rows.flatMap(([k, v]) => [<span key={k}>{k}</span>, <span key={k + 'v'}>{v || '—'}</span>])}</div>}
+      {accept && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start', borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+          {accept.done && <span style={{ color: 'var(--green-text)' }}>✓ Accepted by you. The evidence label stays as it is.</span>}
+          <button className={`btn ${accept.done ? 'sm' : 'primary'}`} onClick={() => onAccept(accept!.claim, !accept!.done)}>{accept.done ? 'Undo accept' : 'Accept as is'}</button>
+          {acceptError && <span className="bad" role="alert">{acceptError}</span>}
+        </div>
+      )}
       {answerFor && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-          <label htmlFor="known" className="faint" style={{ fontSize: 12 }}>I know this value</label>
-          <input id="known" className="field" value={value} onChange={(e) => setValue(e.target.value)} placeholder="e.g. 13.8 m, from the GA drawing" />
-          <button className="btn" disabled={!value.trim() || busy} onClick={() => { onAsk(`For “${answerFor}”, the answer is: ${value}. Record it with me as the source and update what depends on it.`); setValue(''); }}>Tell the AI</button>
+          <label htmlFor="known">{kind === 'Open question' ? 'Your answer' : 'Or correct it'}</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input id="known" className="field" style={{ flex: 1, height: 32 }} value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === 'Open question' ? 'Answer and source' : 'Correct value and source'} />
+            <button className="btn" disabled={!value.trim() || busy} onClick={() => { onAsk(`For “${answerFor}”, the answer is: ${value}. Record it with me as the source and update what depends on it.`); setValue(''); }}>Update</button>
+          </div>
         </div>
       )}
       {actions.length > 0 && (

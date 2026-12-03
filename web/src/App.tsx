@@ -1,6 +1,7 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { Home } from './screens/Home';
 import { ProjectPicker } from './screens/ProjectPicker';
+import { ShipLibrary } from './screens/ShipLibrary';
 import { ShipResearch } from './screens/ShipResearch';
 import { ShipBuild } from './screens/ShipBuild';
 import { CrewWorkshop } from './screens/CrewWorkshop';
@@ -17,7 +18,7 @@ export function App() {
       <div className="app">
         <Routes>
           <Route path="/" element={<Home />} />
-          <Route path="/ship" element={<ProjectPicker kind="ship" />} />
+          <Route path="/ship" element={<ShipLibrary />} />
           <Route path="/ship/:id/research" element={<ShipResearch />} />
           <Route path="/ship/:id/build" element={<ShipBuild />} />
           <Route path="/crew" element={<ProjectPicker kind="crew" />} />

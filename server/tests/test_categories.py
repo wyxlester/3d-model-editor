@@ -85,3 +85,17 @@ def test_patch_refuses_bad_values(make_client):
                  {"version": 3}):
         assert c.patch(f"/api/projects/{p['id']}", json=body).status_code == 400, body
     assert c.patch("/api/projects/p_nothere", json={"category": "Other"}).status_code == 404
+
+
+def test_patch_pins_without_changing_when_the_project_last_changed(make_client):
+    c = make_client()
+    p = create_ready(c)
+    before = summary(c, p["id"])
+    assert before["pinned"] is False
+    assert c.patch(f"/api/projects/{p['id']}", json={"pinned": True}).status_code == 200
+    after = summary(c, p["id"])
+    assert after["pinned"] is True and after["updated"] == before["updated"]
+    c.patch(f"/api/projects/{p['id']}", json={"pinned": False})
+    assert summary(c, p["id"])["pinned"] is False
+    for body in ({"pinned": "yes"}, {"pinned": 1}, {"pinned": None}):
+        assert c.patch(f"/api/projects/{p['id']}", json=body).status_code == 400, body

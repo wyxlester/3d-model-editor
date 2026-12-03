@@ -1,22 +1,19 @@
-// /ship and /crew without a project: find one or start a new one. The Ship page also describes a
-// new ship of any type (Lester, 29 Oct: "research first, wait for user confirmation to build").
+// /crew without a project: find one or start a new one. (/ship is ShipLibrary; what the two share
+// is exported from here.)
 // A search box, category chips, filters (status, original or variant, base type), sorting and
 // grouping narrow the list; the filter lives in the page address, so Back and a shared link keep it.
 // Each project shows a picture of its model; the selected one is previewed live beside the list,
 // with Open, Make a variant and Delete (confirmed in a dialog; drafts are badged, Lester 29 Oct), and
 // can be renamed and filed under a category there.
-// Order on the Ship page (Lester, 29 Oct): the Describe card, then the search and filters directly
-// above the list they filter, then the list with its preview, then the bases.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorText, modelUrl } from '../api';
-import { ErrorNote, JobLines, TopBar, useAttachPicker } from '../components/common';
+import { ErrorNote, JobLines, TopBar } from '../components/common';
 import { useVariantDialog } from '../components/VariantDialog';
 import { DeleteDialog } from '../components/DeleteDialog';
 import { useJobCenter } from '../components/JobCenter';
 import { activeFor, isActiveJob } from '../lib/jobcenter';
 import { recall, remember, useCatalog, useJobs, useProjects } from '../hooks';
-import { briefFromCarried } from '../lib/designPlan';
 import { draftBadge } from '../lib/draft';
 import type { ViewName } from '../lib/frames';
 import {
@@ -31,16 +28,16 @@ import { useThumbnail } from '../viewer/thumbnail';
 /** Ships are pictured from the bow quarter, people from the front. */
 const PICTURE_VIEW: Record<ProjectKind, ViewName> = { ship: 'orbit', crew: 'bow' };
 
-const urlOf = (p: ProjectSummary) => (p.version ? modelUrl(p.id, p.version) : null);
+export const urlOf = (p: ProjectSummary) => (p.version ? modelUrl(p.id, p.version) : null);
 
 /** A custom ship still waiting for its plan: no variants yet (Lester, 29 Oct). */
-const placeholder = (p: ProjectSummary) => p.kind === 'ship' && p.base === 'custom' && !p.plan_built;
+export const placeholder = (p: ProjectSummary) => p.kind === 'ship' && p.base === 'custom' && !p.plan_built;
 /**
  * Where a project opens from the list. A custom ship opens in Research: its design plan lives there
  * and nothing builds without it. Everything else goes where projectPath says, so a variant still
  * awaiting approval opens its review (that check comes first, custom ship or not).
  */
-const openPath = (p: ProjectSummary) => (!p.draft && p.kind === 'ship' && p.base === 'custom' ? paths.shipResearch(p.id) : projectPath(p));
+export const openPath = (p: ProjectSummary) => (!p.draft && p.kind === 'ship' && p.base === 'custom' ? paths.shipResearch(p.id) : projectPath(p));
 
 export function ProjectPicker({ kind }: { kind: ProjectKind }) {
   const nav = useNavigate();
@@ -139,10 +136,7 @@ export function ProjectPicker({ kind }: { kind: ProjectKind }) {
       <main className="scroll" style={{ flex: 1, padding: '32px 24px', display: 'flex', justifyContent: 'center' }}>
         <div style={{ width: '100%', maxWidth: 1180, display: 'flex', flexDirection: 'column', gap: 14 }}>
           <h1 className="title">{kind === 'ship' ? 'Ship workshop' : 'Crew workshop'}</h1>
-          <p className="muted" style={{ margin: 0 }}>{kind === 'ship'
-            ? 'Describe a new ship, or find one to preview and open. Or start from a base, below.'
-            : 'Find one to preview it, then open it. Or start a new one from a base, below.'}</p>
-          {kind === 'ship' && <DescribeShip carried={carried?.carried ?? null} disabled={busy} />}
+          <p className="muted" style={{ margin: 0 }}>Find one to preview it, then open it. Or start a new one from a base, below.</p>
           <ErrorNote error={projects.error} retry={projects.reload} />
 
           {mine.length > 0 && <>
@@ -309,61 +303,6 @@ export async function startDescribedShip(brief: string, atts: Attachment[]): Pro
       carried: [{ who: 'You', text: brief, at: new Date().toISOString(), ...(atts.length ? { attachments: atts } : {}) }] };
   }
   return { id, state };
-}
-
-/**
- * "Describe a new ship": one click creates a custom ship, sends the description and photos as the
- * first research turn, and opens Research to watch it. Nothing is built until the plan is approved.
- */
-function DescribeShip({ carried, disabled }: { carried: Message[] | null; disabled: boolean }) {
-  const nav = useNavigate();
-  const [start] = useState(() => briefFromCarried(carried));
-  const [text, setText] = useState(start.text);
-  const [empty, setEmpty] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  // No project exists yet, so files are held on the server like Home's and named by the Research chat.
-  const files = useAttachPicker((f) => api.uploadHome(f), start.attachments);
-  const fromHome = start.attachments.length > 0 && files.ready.some((a) => start.attachments.some((s) => s.id === a.id));
-
-  const go = async () => {
-    if (files.uploading || creating) return;
-    const brief = text.trim() || (files.ready.length ? 'Create a ship model to look like the attached pictures.' : '');
-    if (!brief) { setEmpty(true); return; }
-    setCreating(true); setErr(null);
-    try {
-      const { id, state } = await startDescribedShip(brief, files.ready);
-      nav(paths.shipResearch(id), { state });
-    } catch (e) {
-      setErr(errorText(e));
-      setCreating(false);
-    }
-  };
-
-  return (
-    <div {...files.dropProps} className="card" style={{ borderColor: files.dragging ? 'var(--accent)' : 'var(--accent)', borderStyle: files.dragging ? 'dashed' : 'solid', borderRadius: 12, padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <span style={{ fontWeight: 500, fontSize: 16 }}>Describe a new ship</span>
-      <span className="muted" style={{ fontSize: 13 }}>Any type: a yacht, a tug, a patrol boat. Add photos or drawings. The AI researches it first, then builds it.</span>
-      {files.chips}
-      {fromHome && <span className="faint" style={{ fontSize: 12, marginTop: -6 }}>Carried from Home</span>}
-      <label htmlFor="describe-ship" className="sr-only">Describe the ship</label>
-      <textarea id="describe-ship" rows={2} className="field dark" value={text} placeholder="A 38 m motor yacht like the one in the photo"
-        onChange={(e) => { setText(e.target.value); setEmpty(false); }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void go(); } }}
-        onPaste={files.onPaste}
-        style={{ padding: '10px 12px', fontSize: 14 }} />
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        {files.button}
-        {empty ? <span className="bad" style={{ fontSize: 12 }}>Describe the ship, or attach a photo, first.</span>
-          : <span className="faint" style={{ fontSize: 12 }}>Name it later; the AI suggests one from the research.</span>}
-        <button className="btn primary lg" style={{ marginLeft: 'auto' }} disabled={disabled || creating || files.uploading} onClick={() => void go()}>
-          {creating && <span className="spinner" aria-hidden="true" />}{creating ? 'Starting…' : 'Research and build'}
-        </button>
-      </div>
-      {files.note}
-      <ErrorNote error={err} />
-    </div>
-  );
 }
 
 /** One project: its picture, name, category and state. Click to preview it; double-click (or Enter) to open it. */

@@ -8,7 +8,7 @@ import zipfile
 
 from app.agent import ScriptedAgent
 from app.review import excluded_note
-from conftest import wait_job
+from conftest import create_ready, wait_job
 from test_custom_ship import RESEARCH, SUMMARY, YACHT, create_custom, drafted, research_turn, with_custom  # noqa: F401
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -42,6 +42,22 @@ def test_crossing_a_source_out_puts_the_plan_out_of_date_and_tells_the_ai(make_c
     research_turn(c, pid, "redraft the plan")
     assert "S02 (Forum post)" in str(agent.prompts[-1]) and "crossed out" in str(agent.prompts[-1])
     assert c.patch(f"/api/projects/{pid}/research/excluded", json={"excluded_sources": ["S99"]}).status_code == 400
+
+
+def test_accepting_a_claim_is_recorded_without_putting_the_plan_out_of_date(make_client, with_custom):
+    c, pid, _ = with_two_sources(make_client)
+    before = get(c, pid)
+    claim = before["research"]["claims"][0]
+    url = f"/api/projects/{pid}/research/accepted"
+    p = c.patch(url, json={"claim": claim["claim"], "accepted": True}).json()["project"]
+    assert [a["claim"] for a in p["accepted_claims"]] == [claim["claim"]]
+    assert p["accepted_claims"][0].get("value") == claim.get("value")
+    assert p["research_rev"] == before["research_rev"] and p["research"] == before["research"]
+    c.patch(url, json={"claim": claim["claim"], "accepted": True})  # twice is once
+    assert len(get(c, pid)["accepted_claims"]) == 1
+    assert c.patch(url, json={"claim": claim["claim"], "accepted": False}).json()["project"]["accepted_claims"] == []
+    assert c.patch(url, json={"claim": "no such claim", "accepted": True}).status_code == 400
+    assert c.patch(url, json={"claim": claim["claim"]}).status_code == 400
 
 
 def test_the_redraft_after_a_research_change_is_told_what_was_crossed_out(make_client, with_custom, settings):
@@ -124,7 +140,9 @@ def test_exports_carry_the_plan_the_photos_and_the_crossed_out_sources(make_clie
         p["design_plan"]["user_params"] = {"loa_m": 26}
     pdf = c.get(f"/api/projects/{pid}/research/export.pdf")
     assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-" and b"/Subtype /Image" in pdf.content
-    assert "attachment" in pdf.headers["content-disposition"]
+    assert pdf.headers["content-disposition"].startswith("inline; filename=")  # previews in the browser
+    deck = c.get(f"/api/projects/{pid}/research/export.pptx")
+    assert deck.headers["content-disposition"].startswith("attachment; filename=")
     pptx = c.get(f"/api/projects/{pid}/research/export.pptx").content
     with zipfile.ZipFile(io.BytesIO(pptx)) as z:
         names = z.namelist()
@@ -136,3 +154,13 @@ def test_exports_carry_the_plan_the_photos_and_the_crossed_out_sources(make_clie
     assert c.get(f"/api/projects/{pid}/research/export.docx").status_code == 404
     other = c.post("/api/projects", json={"kind": "ship", "base": "container"}).json()["project"]["id"]
     assert c.get(f"/api/projects/{other}/research/export.pdf").status_code == 404
+
+
+def test_a_finished_job_is_still_answered_after_a_server_restart(make_client):
+    p = create_ready(first := make_client())
+    job_id = first.get("/api/jobs").json()["jobs"][-1]["id"]
+    restarted = make_client()  # same projects on disk, nothing in memory
+    job = restarted.get(f"/api/jobs/{job_id}").json()
+    assert (job["status"], job["result"], job["project"]) == ("done", None, p["id"])
+    assert restarted.get("/api/jobs/job_0000000000").status_code == 404
+    assert restarted.get("/api/jobs/job_*").status_code == 404

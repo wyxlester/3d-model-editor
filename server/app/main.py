@@ -525,6 +525,17 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
         store.set_excluded_sources(pid, sorted(set(ids), key=ids.index))
         return {"project": with_category(store.api_project(pid))}
 
+    @app.patch("/api/projects/{pid}/research/accepted")
+    def set_accepted(pid: str, body: dict = Body(...)):
+        """Accept a claim as it is (or take that back), with no AI turn."""
+        p = need_project(pid)
+        found = next((c for c in (p.get("research") or {}).get("claims") or []
+                      if c.get("claim") == body.get("claim")), None)
+        if found is None or not isinstance(body.get("accepted"), bool):
+            raise HTTPException(400, "Send claim: a claim in the research, and accepted: true or false")
+        store.set_claim_accepted(pid, found, body["accepted"])
+        return {"project": with_category(store.api_project(pid))}
+
     @app.patch("/api/projects/{pid}/design-plan")
     def set_plan_values(pid: str, body: dict = Body(...)):
         """The user's own values for the draft plan's params (null = the plan's again). They outlive a
@@ -593,7 +604,9 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
             raise HTTPException(404, "Export as pdf, pptx or json")
         if not research:
             raise HTTPException(404, f"{p['name']} has no research to export yet")
-        headers = {"Content-Disposition": f'attachment; filename="{report_filename(p["name"], fmt)}"'}
+        # The PDF opens in the browser's viewer, which has its own download button; the rest download.
+        disposition = "inline" if fmt == "pdf" else "attachment"
+        headers = {"Content-Disposition": f'{disposition}; filename="{report_filename(p["name"], fmt)}"'}
         if fmt == "json":
             return Response(json.dumps(research, indent=2, ensure_ascii=False), media_type="application/json", headers=headers)
         photos = []
@@ -614,7 +627,7 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
 
     @app.patch("/api/projects/{pid}")
     def patch_project(pid: str, body: dict = Body(...)):
-        """Rename a project or file it under a category. Neither touches the spec or makes a version."""
+        """Rename a project, file it under a category, or pin it. None touches the spec or makes a version."""
         need_project(pid)
         fields = {}
         for key in ("category", "name"):
@@ -623,10 +636,15 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
                 if not isinstance(value, str) or not value.strip() or len(value.strip()) > 60:
                     raise HTTPException(400, f"{key} must be text of 1 to 60 characters")
                 fields[key] = " ".join(value.split())
-        if not fields or set(body) - {"category", "name"}:
-            raise HTTPException(400, "Send category and/or name, nothing else")
-        with store.edit(pid) as p:
-            p.update(fields)
+        if "pinned" in body and not isinstance(body["pinned"], bool):
+            raise HTTPException(400, "pinned must be true or false")
+        if not body or set(body) - {"category", "name", "pinned"}:
+            raise HTTPException(400, "Send category, name and/or pinned, nothing else")
+        if fields:
+            with store.edit(pid) as p:
+                p.update(fields)
+        if "pinned" in body:
+            store.set_pinned(pid, body["pinned"])
         return {"project": with_category(store.api_project(pid))}
 
     def version_file(pid: str, n: int, name: str) -> Path:
@@ -973,7 +991,8 @@ def create_app(settings: Settings | None = None, runner: BuilderRunner | None = 
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str):
-        job = jobs.get(job_id)
+        # A restart empties the in-memory jobs; a finished one is still in its project's saved logs.
+        job = jobs.get(job_id) or store.saved_job(job_id)
         if job is None:
             raise HTTPException(404, "no such job")
         return job

@@ -42,7 +42,7 @@ CREW_ITEM_RE = re.compile(r"^(Clothes|Equipment)__[A-Za-z0-9][A-Za-z0-9_]*$")
 EQUIPMENT_COLOR_NAMES = ["orange", "navy", "yellow", "white", "red", "black"]
 CREW_HELPERS_WITH_NAME = ("garment", "box", "cylinder", "object_from_bmesh")
 EVIDENCE_STATUSES = ["Official", "Photographed", "Photo reading", "Inference", "Comparison only",
-                     "Secondary lead", "Unverified"]
+                     "Secondary lead", "Unverified", "Your value"]
 OVERRIDE_KEYS = {"offset_m": 3, "rotate_deg": 3, "scale": 3, "color": 3}
 # Custom ops run inside Blender on Lester's Mac. They exist to make geometry; nothing else.
 FORBIDDEN_CODE = [r"\bimport\s+(os|sys|subprocess|socket|shutil|urllib|requests|http|ctypes|pathlib)\b",
@@ -1533,7 +1533,7 @@ Photographs and close-ups (the standard is a photo atlas: every photo a real sto
 
 RESEARCH_PROMPT = """You research one real vessel so a 3D model of it can be built for a maritime simulator. The user is Lester: ex-navy, not an engineer.
 - Use public sources only (WebSearch, WebFetch). Pick ONE exact baseline hull; sister craft are 'Comparison only'; other classes are not evidence.
-- Every source gets an evidence status: Official, Photographed, Photo reading, Inference, Comparison only, Secondary lead, Unverified. Your rating is a judgement, never 'verified'.
+- Every source gets an evidence status: Official, Photographed, Photo reading, Inference, Comparison only, Secondary lead, Unverified. Your rating is a judgement, never 'verified'. A value the user gives you is 'Your value' (that claim and its source), never 'Official'.
 - Every claim says what it changes in the model (consequence_for_model). Unknowns go to open_questions, not guesses.
 - Propose articulation: what moves (P0 essential .. P2 nice), and what must not move.
 - Save with save_research (it validates; fix and resave on errors). Then reply in two or three plain sentences: the verdict and the biggest open question.""" + PHOTO_RULES
@@ -1541,9 +1541,9 @@ RESEARCH_PROMPT = """You research one real vessel so a 3D model of it can be bui
 
 CUSTOM_RESEARCH_PROMPT = """You research a vessel of any type that the user asked for in their own words (the brief) and usually with photos, so a 3D model of it can be built for a maritime simulator. The user is Lester: ex-navy, the product owner, not an engineer. You never build anything: you research, then draft a design plan the user approves; approving it is what builds the ship.
 - Work from the brief, every attached photo, and public sources (WebSearch, WebFetch). If the photo shows a recognisable make or class, find it and make it the baseline; if not, say it is a generic vessel of that type and use comparable craft ('Comparison only') for proportions. Read the photos yourself: hull form (bow, stern, sheer), number of decks, window bands, colours, mast, radar arch, tender, fly-bridge. Those are 'Photo reading' claims.
-- Every source and claim gets an evidence status: Official, Photographed, Photo reading, Inference, Comparison only, Secondary lead, Unverified. Never 'verified'.
+- Every source and claim gets an evidence status: Official, Photographed, Photo reading, Inference, Comparison only, Secondary lead, Unverified, Your value. Never 'verified'.
 - Every claim says what it changes in the model. Unknowns go to open_questions as concrete questions Lester can answer in one line, each with what you assume meanwhile ('How long is it? Meanwhile 24 m, from the photo's proportions'). Ask the few that change the model most, not everything.
-- Amend, do not restart: the saved research and design plan so far are given below. Each user message is a correction, an answer or more photos: fold it into the research (answered questions become claims with the user as source, status 'Official' when they state a fact about their own vessel), and resave the whole record with save_research.
+- Amend, do not restart: the saved research and design plan so far are given below. Each user message is a correction, an answer or more photos: fold it into the research (answered questions become claims with the user as source, status 'Your value', on the claim and its source; never 'Official' for something they told you), and resave the whole record with save_research.
 - When the research is good enough to build from, or the user asks for a plan, draft the design plan with save_design_plan (after save_research). Redraft it whenever the research changes. Keep its summary in plain English: size, hull form, each superstructure tier, colours, details to add, and assumptions with values.
 - Articulation: what moves (radar spin, davit, tender crane) and what must not.
 - The ship starts filed under "Other" in the ship list. While it is still under "Other", call set_category in the same turn you identify what kind of vessel it is (usually the first turn), before you reply: file it in the closest of the catalog's ship categories (a motor yacht goes under "Passenger and leisure") and say in your reply where you filed it. Do not leave it under "Other" for a later turn. Lester can change it in the ship list.

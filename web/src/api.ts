@@ -72,6 +72,8 @@ export const api = {
     call<{ project: Project }>('PATCH', `/api/projects/${enc(id)}/design-plan`, { params }),
   setExcludedSources: (id: string, ids: string[]) =>
     call<{ project: Project }>('PATCH', `/api/projects/${enc(id)}/research/excluded`, { excluded_sources: ids }),
+  setClaimAccepted: (id: string, claim: string, accepted: boolean) =>
+    call<{ project: Project }>('PATCH', `/api/projects/${enc(id)}/research/accepted`, { claim, accepted }),
   applyResearch: (id: string) => call<{ job_id: string }>('POST', `/api/projects/${enc(id)}/research/apply`),
   researchHistory: (id: string) => call<ResearchVersion[]>('GET', `/api/projects/${enc(id)}/research/history`),
   researchVersion: (id: string, n: number) => call<{ n: number; at: string; research: Research }>('GET', `/api/projects/${enc(id)}/research/history/${n}`),
@@ -99,7 +101,7 @@ export const api = {
   undo: (id: string) => call<{ project: Project }>('POST', `/api/projects/${enc(id)}/undo`),
   restore: (id: string, n: number) => call<{ project: Project }>('POST', `/api/projects/${enc(id)}/versions/${n}/restore`),
   /** Rename a project or file it under a category; no rebuild. */
-  patchProject: (id: string, fields: { category?: string; name?: string }) =>
+  patchProject: (id: string, fields: { category?: string; name?: string; pinned?: boolean }) =>
     call<{ project: Project }>('PATCH', `/api/projects/${enc(id)}`, fields),
   createVariant: (id: string, req: VariantRequest) =>
     call<{ project: Project; job_id: string }>('POST', `/api/projects/${enc(id)}/variants`, req),
@@ -130,8 +132,8 @@ export function modelUrl(projectId: string, n: number): string {
   return `/api/projects/${enc(projectId)}/versions/${n}/model.glb`;
 }
 
-/** The research report as a download: PDF, PowerPoint or the raw JSON (CONTRACT §12). */
-export function researchExportUrl(projectId: string, format: 'pdf' | 'pptx' | 'json'): string {
+/** The research report: the PDF opens in the browser, PowerPoint downloads (CONTRACT §12). */
+export function researchExportUrl(projectId: string, format: 'pdf' | 'pptx'): string {
   return `/api/projects/${enc(projectId)}/research/export.${format}`;
 }
 

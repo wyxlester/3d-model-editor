@@ -103,6 +103,9 @@ class JobManager:
         log = JobLog(job, self._lock)
         with self._lock:
             job["status"] = "running"
+            waited = bool(job["log"])
+        if waited:
+            log("Started")  # its turn has come: screens stop saying it is waiting
         try:
             result = fn(log)
             with self._lock:

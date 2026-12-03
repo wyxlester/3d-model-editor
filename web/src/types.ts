@@ -223,6 +223,8 @@ export interface Project {
   design_plan?: DesignPlan | null;
   /** Research sources the user crossed out: the AI rests nothing on them. */
   excluded_sources?: string[];
+  /** Weakly evidenced claims the user took as they stand, each with the value they accepted. */
+  accepted_claims?: AcceptedClaim[];
   /** The research revision the model was last updated from (null: never). */
   research_applied_rev?: number | null;
   /** The request the project was made from: a custom ship's description, or what a variant was asked to change. */
@@ -300,6 +302,7 @@ export interface ProjectSummary {
   draft?: Draft | null;
   discarded?: boolean;
   category?: string | null;
+  pinned?: boolean;
 }
 
 export interface Catalog {
@@ -408,6 +411,7 @@ export type EvidenceStatus =
   | 'Inference'
   | 'Comparison only'
   | 'Secondary lead'
+  | 'Your value'
   | 'Unverified'
   | string;
 
@@ -474,3 +478,5 @@ export interface Research {
   plan?: { n: string; title: string; what: string; accept: string }[];
   [key: string]: unknown;
 }
+
+export interface AcceptedClaim { claim: string; value?: string | number | null; unit?: string | null }

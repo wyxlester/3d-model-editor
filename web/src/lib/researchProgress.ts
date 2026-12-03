@@ -41,7 +41,8 @@ export function researchStep(text: string): ResearchStep {
 }
 
 export function researchProgress(log: string[]): ResearchProgress {
-  const steps = activityLines(log).map(researchStep);
+  // The waiting line says the job had not started; it is never a step of the research.
+  const steps = activityLines(log).filter((t) => !t.startsWith('Waiting for the change before it')).map(researchStep);
   const acts = steps.filter((s) => s.kind !== 'ai');
   const count = (k: StepKind, re?: RegExp) => steps.filter((s) => s.kind === k && (!re || re.test(s.text))).length;
   return {

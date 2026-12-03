@@ -305,7 +305,7 @@ export function Loading({ what }: { what: string }) {
 
 const EVIDENCE: Record<string, string> = {
   Official: 'green', Photographed: 'blue', 'Official + photo': 'green', 'Photo reading': 'violet',
-  Inference: 'amber', 'Comparison only': 'grey', 'Secondary lead': 'amber', Unverified: 'red', Excluded: 'red',
+  Inference: 'amber', 'Comparison only': 'grey', 'Secondary lead': 'amber', Unverified: 'red', Excluded: 'red', 'Your value': 'blue',
 };
 export function EvidenceChip({ status }: { status: EvidenceStatus }) {
   return <span className={`chip ${EVIDENCE[status] ?? 'grey'}`}>{status}</span>;

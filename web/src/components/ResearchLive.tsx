@@ -49,7 +49,8 @@ export function ResearchLive({ sections, full, since, above }: {
   // From when the job was created (it may have started before this screen opened).
   const secs = Math.max(0, Math.round((Date.now() - (since[section.jobId] ?? section.startedAt)) / 1000));
   const elapsed = secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`;
-  const queued = !section.log.length;
+  // The server's waiting line is the whole log until the job's turn comes.
+  const queued = section.log.length === 1 && section.log[0].startsWith('• Waiting for the change before it');
   const now = queued ? 'Waiting for the work before it on this ship to finish' : headline(p.now);
   const counts = tally(p);
 

@@ -95,7 +95,7 @@ export function useJobs() {
       const { job_id } = await start();
       refresh();
       const result = await pollJob<R>(job_id, { onUpdate: (s) => put(s as PollState) });
-      await onDone?.(result);
+      await onDone?.(result ?? ({} as R)); // null: a finished job read back after a server restart
       setTimeout(() => alive.current && setJobs((js) => js.filter((j) => j.key !== key)), 4000);
       return result;
     } catch (e) {

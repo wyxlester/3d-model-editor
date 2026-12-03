@@ -124,6 +124,13 @@ class ProjectStore:
             yield project
             self.save(project)
 
+    def set_pinned(self, pid: str, pinned: bool) -> None:
+        """Pinning is not a change to the project: `updated` stays, so "Recently changed" keeps its order."""
+        with self.lock(pid):
+            project = self.load(pid)
+            project["pinned"] = pinned
+            atomic_write_json(self._dir(pid) / "project.json", project)
+
     # ---- projects ---------------------------------------------------------------------
     def create(self, kind: str, base: str, name: str, *, derived_from: dict | None = None,
                brief: str | None = None, research: dict | None = None, draft: dict | None = None,
@@ -266,6 +273,7 @@ class ProjectStore:
             "pins": p["pins"], "messages": p["messages"], "research": p["research"],
             "research_rev": p.get("research_rev", 0), "design_plan": p.get("design_plan"),
             "excluded_sources": list(p.get("excluded_sources") or []),
+            "accepted_claims": list(p.get("accepted_claims") or []),
             "research_applied_rev": p.get("research_applied_rev"),
             "plan_built": bool(p.get("plan_built")),
             "derived_from": p.get("derived_from"), "brief": p.get("brief"),
@@ -285,7 +293,7 @@ class ProjectStore:
                 "open_pins": sum(1 for pin in p["pins"] if pin["status"] != "resolved"),
                 "derived_from": p.get("derived_from"), "draft": p.get("draft"),
                 "discarded": bool(p.get("discarded")), "plan_built": bool(p.get("plan_built")),
-                "category": p.get("category")}
+                "category": p.get("category"), "pinned": bool(p.get("pinned"))}
 
     # ---- messages, pins, research -----------------------------------------------------
     def add_message(self, pid: str, who: str, text: str, attachments: list[dict] | None = None) -> dict:
@@ -411,6 +419,14 @@ class ProjectStore:
             on_research_saved(project)
             return project["research_rev"]
 
+    def set_claim_accepted(self, pid: str, claim: dict, accepted: bool) -> None:
+        """The user takes a weakly evidenced claim as it stands. Nothing in the research or the model
+        changes, so no revision bump. Kept with its value: a new value needs accepting again."""
+        mine = {k: claim.get(k) for k in ("claim", "value", "unit")}
+        with self.edit(pid) as project:
+            rest = [a for a in project.get("accepted_claims") or [] if a.get("claim") != mine["claim"]]
+            project["accepted_claims"] = rest + [mine] if accepted else rest
+
     def set_research_applied(self, pid: str, rev: int) -> None:
         """The model was brought up to date with research revision `rev` (contract §12)."""
         with self.edit(pid) as project:
@@ -459,6 +475,16 @@ class ProjectStore:
             return
         atomic_write_json(self._dir(pid) / "logs" / f"{job['id']}.json",
                           {k: job.get(k) for k in ("id", "kind", "label", "status", "error", "created", "finished", "log")})
+
+    def saved_job(self, job_id: str) -> dict | None:
+        """A finished job as GET /api/jobs/{id} answers it, from the saved logs. Its result is not kept."""
+        if not re.fullmatch(r"job_[0-9a-f]+", job_id):
+            return None
+        for f in self.root.glob(f"*/logs/{job_id}.json"):
+            rec = read_json(f)
+            if isinstance(rec, dict):
+                return {**rec, "result": None, "project": f.parent.parent.name}
+        return None
 
     def job_logs(self, pid: str) -> list[dict]:
         logs = [rec for rec in (read_json(f) for f in (self._dir(pid) / "logs").glob("*.json")) if isinstance(rec, dict)]

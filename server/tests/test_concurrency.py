@@ -144,3 +144,18 @@ def test_jobs_are_labelled_for_people(make_client):
     assert labels[pin["job_id"]] == "Comment on Roof › Searchlight"
     assert labels[edit] == "Rebuilding with your changes"
     assert any(label == "First build of Container ship" for label in labels.values())
+
+
+def test_a_job_that_waited_says_when_it_starts():
+    from app.jobs import JobManager
+    jobs, gate = JobManager(), threading.Event()
+    jobs.submit("a", lambda log: gate.wait(5), project="p")
+    second = jobs.submit("b", lambda log: None, project="p")
+    assert jobs.get(second)["log"][-1].startswith("• Waiting")
+    gate.set()
+    for _ in range(500):
+        if jobs.get(second)["status"] == "done":
+            break
+        time.sleep(0.01)
+    assert jobs.get(second)["log"][-1] == "Started"
+    jobs.shutdown()

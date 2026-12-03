@@ -447,7 +447,7 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
   if (method === 'GET' && path === '/api/catalog') return catalog;
   if (method === 'POST' && path === '/api/route') return route(String(body?.message ?? ''));
   if (method === 'GET' && path === '/api/projects') {
-    return Object.values(store.projects).filter((p) => !p.discarded).map((p): ProjectSummary => ({ id: p.id, kind: p.kind, name: p.name, base: p.base, version: p.version, ok: p.build_report.ok, updated: p.versions[p.versions.length - 1]?.at, model_url: p.model_url, open_pins: p.pins.filter((x) => x.status !== 'resolved').length, derived_from: p.derived_from ?? null, draft: p.draft ?? null, plan_built: p.plan_built,
+    return Object.values(store.projects).filter((p) => !p.discarded).map((p): ProjectSummary => ({ id: p.id, kind: p.kind, name: p.name, base: p.base, version: p.version, ok: p.build_report.ok, updated: p.versions[p.versions.length - 1]?.at, model_url: p.model_url, open_pins: p.pins.filter((x) => x.status !== 'resolved').length, derived_from: p.derived_from ?? null, draft: p.draft ?? null, plan_built: p.plan_built, pinned: !!(p as { pinned?: boolean }).pinned,
       category: p.category ?? (p.kind === 'crew' ? 'Coast guard and police' : catalog.ships.find((s) => s.type === p.base)?.category ?? null) }));
   }
   if (method === 'POST' && path === '/api/projects' && body.kind === 'ship' && body.base === 'custom') return createCustom(body);
@@ -456,7 +456,7 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
     const names: Record<string, string> = { container: 'Container ship', sampan: 'Sampan', tanker: 'Tanker', male_default: 'Default male crew', female_default: 'Default female crew' };
     const seedP = body.kind === 'ship' ? store.projects.p_pc303 ?? seed().projects.p_pc303 : seed().projects.c_cox;
     const p: Store['projects'][string] = JSON.parse(JSON.stringify(seedP));
-    Object.assign(p, { id, name: body.name || names[body.base] || body.base, base: body.base, version: 0, versions: [], events: [], stack: [], pins: [], messages: [], research: null, glbs: {}, model_url: null });
+    Object.assign(p, { id, name: body.name || names[body.base] || body.base, base: body.base, version: 0, versions: [], events: [], stack: [], pins: [], messages: [], research: null, glbs: {}, model_url: null, pinned: false });
     p.spec = { ...p.spec, id, name: p.name, ...(body.kind === 'ship' ? { type: body.base } : {}) };
     store.projects[id] = p;
     const job = startJob(['Creating the project', ...buildSteps], () => { newVersion(p, 'First build', { source: 'first' }); return { version: p.version }; });
@@ -473,6 +473,16 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
         p[key] = v;
       }
     }
+    if (typeof body?.pinned === 'boolean') (p as { pinned?: boolean }).pinned = body.pinned;
+    save();
+    return { project: strip(p) };
+  }
+  if ((r = m(/^\/api\/projects\/([^/]+)\/research\/accepted$/)) && method === 'PATCH') {
+    const p = proj(r[1]);
+    const c = p.research?.claims?.find((x) => x.claim === body?.claim);
+    if (!c) throw new HttpErr(400, 'Send claim: a claim in the research, and accepted: true or false');
+    const rest = (p.accepted_claims ?? []).filter((a) => a.claim !== c.claim);
+    p.accepted_claims = body.accepted ? [...rest, { claim: c.claim, value: c.value, unit: c.unit }] : rest;
     save();
     return { project: strip(p) };
   }
@@ -565,6 +575,7 @@ async function handle(method: string, path: string, body: any): Promise<unknown>
       derived_from: { project: src.id, version, name: src.name }, events: [], stack: [],
       draft: { stage: 'copying', job_id: null, research: !!body.research, scene: body.scene ?? null, error: null },
       discarded: false,
+      pinned: false,
       messages: brief ? [{ who: 'You', text: brief, at: now() }] : [],
     });
     // A variant of a custom ship starts already built: its design plan comes along as history, and
