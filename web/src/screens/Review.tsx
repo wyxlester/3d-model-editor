@@ -16,6 +16,7 @@ import type { Attachment, ExportResult, Pin, Scene, UnrealReport, Vec3 } from '.
 import { AttachTo, CrewModel, PIN_COLORS, ShipViewer, ViewButtons, stationObjects } from '../viewer/Viewer';
 import { ScenePicker } from './AssemblyScenePicker';
 import { specOf } from './Assembly';
+import { plainSummary } from '../lib/changeText';
 
 const CONSOLE_KEY = 'me3d-review-console-height';
 const CONSOLE_DEFAULT = 220;
@@ -190,7 +191,7 @@ function ReviewScene({ sceneId }: { sceneId: string }) {
           v{shown ?? '–'}
           {onCrew && <span className="muted" style={{ fontWeight: 400 }}> · {onCrew.placed.length ? `${onCrew.placed.length} crew from the scene` : 'no crew in the scene'}</span>}
         </span>
-        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info?.summary ?? ''}</span>
+        <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{plainSummary(info?.summary ?? '')}</span>
       </div>
       {!!onCrew?.missing.length && (
         <div className="warn" style={{ fontSize: 12, padding: '0 16px 8px' }}>
@@ -269,7 +270,7 @@ function ReviewScene({ sceneId }: { sceneId: string }) {
                       {[on ? 'Showing' : '', v.n === exportVersion ? 'In the scene' : ''].filter(Boolean).join(' · ')}
                     </span>
                   </span>
-                  <span className="muted" style={{ fontSize: 12 }}>{v.summary}</span>
+                  <span className="muted" style={{ fontSize: 12 }}>{plainSummary(v.summary)}</span>
                 </button>
               );
             })}

@@ -2,6 +2,7 @@
 // for user to return back to previous state". The hover text says where Undo goes and what it takes
 // away, so nobody has to guess which change is undone. Pure, unit tested.
 import type { Project } from '../types';
+import { plainSummary } from './changeText';
 
 type UndoInfo = Pick<Project, 'version' | 'versions' | 'can_undo' | 'undo_to'>;
 
@@ -21,5 +22,5 @@ export function undoHint(p: UndoInfo | null | undefined): string {
   const to = undoTarget(p);
   if (to == null || !p) return 'Nothing to undo';
   const undone = p.versions.find((v) => v.n === p.version)?.summary?.trim();
-  return undone ? `Back to v${to}, undoing v${p.version}: ${undone}` : `Back to v${to}`;
+  return undone ? `Back to v${to}, undoing v${p.version}: ${plainSummary(undone)}` : `Back to v${to}`;
 }

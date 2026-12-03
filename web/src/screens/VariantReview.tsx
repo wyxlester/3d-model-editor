@@ -13,6 +13,7 @@ import { paths, projectPath } from '../lib/routing';
 import { variantSteps } from '../lib/variant';
 import type { Part, Project } from '../types';
 import { CrewViewer, ShipViewer, ViewButtons } from '../viewer/Viewer';
+import { plainSummary } from '../lib/changeText';
 
 const RUNNING = ['copying', 'researching', 'changing'];
 
@@ -97,7 +98,7 @@ export function VariantReview() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, padding: '12px 16px 8px', minWidth: 0 }}>
           <span style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{title}</span>
           {!original && busy && <span className="spinner" aria-label="Working" />}
-          <span className="muted" style={{ marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{summary}</span>
+          <span className="muted" style={{ marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{plainSummary(summary)}</span>
         </div>
         <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
           {isShip
@@ -171,8 +172,8 @@ function VersionStrip({ project }: { project: Project }) {
     <div style={{ borderTop: '1px solid var(--border)', background: 'var(--panel)', padding: '10px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
       <span className="faint" style={{ alignSelf: 'center' }}>Versions of the variant:</span>
       {project.versions.map((x) => (
-        <span key={x.n} className={`chip ${x.n === project.version ? 'blue' : x.ok ? 'grey' : 'red'}`} title={x.summary}>
-          v{x.n}{x.n === project.version ? ' (shown)' : ''}{x.ok ? '' : ' · failed'} · {x.summary.length > 48 ? `${x.summary.slice(0, 47)}…` : x.summary}
+        <span key={x.n} className={`chip ${x.n === project.version ? 'blue' : x.ok ? 'grey' : 'red'}`} title={plainSummary(x.summary)}>
+          v{x.n}{x.n === project.version ? ' (shown)' : ''}{x.ok ? '' : ' · failed'} · {plainSummary(x.summary).length > 48 ? `${plainSummary(x.summary).slice(0, 47)}…` : plainSummary(x.summary)}
         </span>
       ))}
     </div>

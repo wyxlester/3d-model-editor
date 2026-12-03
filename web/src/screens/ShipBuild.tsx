@@ -23,6 +23,7 @@ import { paths } from '../lib/routing';
 import type { Attachment, Part, Pin, Project, Vec3, VersionInfo } from '../types';
 import { PIN_COLORS, ShipViewer, ViewButtons, type JointPreview, type PickResult, type ViewerHandle } from '../viewer/Viewer';
 import { ModeSwitch } from './ShipResearch';
+import { plainSummary } from '../lib/changeText';
 
 const STATUS_TEXT: Record<string, string> = { open: 'Open', working: 'AI is working', waiting: 'Keep or undo?', resolved: 'Resolved' };
 const STATUS_COLOR: Record<string, string> = { open: '#F0C978', working: '#9CC2FF', waiting: '#9CC2FF', resolved: '#7FDDB0' };
@@ -231,7 +232,7 @@ export function ShipBuild() {
           {project && project.versions.length > 0 && (
             <select className="field" aria-label="Version shown" style={{ maxWidth: 300, minWidth: 90, flex: '0 1 auto' }} value={shownVersion} onChange={(e) => showVersion(Number(e.target.value))}>
               {[...project.versions].reverse().map((v) => (
-                <option key={v.n} value={v.n}>v{v.n}{v.n === current ? ' (current)' : ''}{v.ok === false ? ' · failed' : ''} · {v.summary}</option>
+                <option key={v.n} value={v.n}>v{v.n}{v.n === current ? ' (current)' : ''}{v.ok === false ? ' · failed' : ''} · {plainSummary(v.summary)}</option>
               ))}
             </select>
           )}
@@ -417,7 +418,7 @@ function HistoryTab({ needs, done, current, shown, parts, onPick, onShowVersion,
           return comment(row.key, p, row.n, row.latest ? tagFor(row.latest.n) : '', (
             <span className="muted" style={{ fontSize: 11 }}>
               {state && <span style={{ color: STATUS_COLOR[p.status] }}>{state} · </span>}
-              {dots(partLabel(p.part), row.latest?.summary, shortTime(row.at), row.changes.length > 1 && `${row.changes.length} changes`)}
+              {dots(partLabel(p.part), row.latest && plainSummary(row.latest.summary), shortTime(row.at), row.changes.length > 1 && `${row.changes.length} changes`)}
             </span>
           ));
         }
@@ -426,7 +427,7 @@ function HistoryTab({ needs, done, current, shown, parts, onPick, onShowVersion,
           return change(row.key, `Undid v${e.from}`, `back to v${e.to}`, dots('Undo', shortTime(e.at)), e.to);
         }
         const v: VersionInfo = row.v;
-        return change(row.key, v.summary, v.ok === false ? `v${v.n} · failed` : tagFor(v.n),
+        return change(row.key, plainSummary(v.summary), v.ok === false ? `v${v.n} · failed` : tagFor(v.n),
           dots(v.part ? partLabel(v.part) : 'Whole ship', v.source && SOURCE_TEXT[v.source], shortTime(v.at)), v.ok === false ? null : v.n);
       })}
       <div style={{ marginTop: 8, borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -496,7 +497,7 @@ function Thread({ project, pin, n, shown, busy, blocked, error, working, since, 
           <span className="faint" style={{ fontSize: 12 }}>Changes from this comment</span>
           {changes.map((v) => (
             <div key={v.n} style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-              <span className="muted" style={{ fontSize: 12 }}>{dots(v.summary, shortTime(v.at), v.n === project.version && 'current')}</span>
+              <span className="muted" style={{ fontSize: 12 }}>{dots(plainSummary(v.summary), shortTime(v.at), v.n === project.version && 'current')}</span>
               <button className="btn sm" style={{ flexShrink: 0 }} aria-pressed={shown === v.n} onClick={() => onShowVersion(v.n)}>See v{v.n}</button>
             </div>
           ))}

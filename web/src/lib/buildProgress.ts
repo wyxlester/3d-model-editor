@@ -2,6 +2,7 @@
 // lines; the server writes "Building version N in Blender: …" and "Version N built" for every build,
 // and one line per detail the AI adds). Pure, unit tested.
 import { activityLines } from './variant';
+import { plainSummary } from './changeText';
 
 export type BuildStepKind = 'building' | 'built' | 'failed' | 'detail' | 'ai' | 'other';
 
@@ -23,7 +24,7 @@ export interface BuiltVersion {
 
 /** What a version is, for people: the details that went into it, or its build summary. */
 export function versionText(v: BuiltVersion): string {
-  return v.added.length ? v.added.join('; ') : v.summary;
+  return v.added.length ? v.added.join('; ') : plainSummary(v.summary);
 }
 
 /** A step's line for the list: a failure's message can be a page long (a probe's measurements), so it is cut. */
