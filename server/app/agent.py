@@ -500,8 +500,12 @@ class AgentSession:
                 "yacht; no source gives it'). No code, no tool or param names.\n"
                 "spec: the custom ship spec it would build: {\"params\": {...}} (plus optional meta). Frame: "
                 "metres, origin amidships at the waterline, +X bow, so the hull spans -loa_m/2..+loa_m/2. Tiers "
-                "stack from the deck up; each must lie within the hull and on the tier below it, no wider than "
-                "the beam. Leave custom_ops empty: details go in the summary. The tool validates and returns "
+                "stack from the deck up; each must lie within the hull and on the tier it stands on (on_tier; "
+                "default the one before), no wider than the beam. Give separate deckhouses as separate blocks "
+                "(on_tier 0), not one merged block, and every exhaust stack the photos show as a funnel_x_m "
+                "position. Give the hull number if the sources show one (hull_number) and a little paint_weathering "
+                "(about 0.3) for a ship in service. For a warship, match the silhouette from the photos: "
+                "sonar_dome_m, stern_step_m, mast_style tripod with mast_rake_deg, tier chamfer_m where flat radar arrays sit on the cut front corners, funnel_style uptake. Leave custom_ops empty: details go in the summary. The tool validates and returns "
                 "errors to fix.\n" + known)
 
     def _custom_item_doc(self) -> str:

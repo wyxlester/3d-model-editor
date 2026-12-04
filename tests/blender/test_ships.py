@@ -10,6 +10,7 @@ glb-contract-validator-reads-node-translation-only-so-rigs-export-flattened).
 
 import copy
 import json
+import math
 import os
 import subprocess
 import sys
@@ -78,6 +79,7 @@ for ob in bpy.data.objects:
         me = ob.evaluated_get(dg).to_mesh()
         pts = [ob.matrix_world @ v.co for v in me.vertices]
         d["tris"] = sum(len(p.vertices) - 2 for p in me.polygons)
+        d["verts"] = len(pts)
         res["tris"] += d["tris"]
         ob.evaluated_get(dg).to_mesh_clear()
         if pts:
@@ -562,6 +564,129 @@ def _bad(tmp_path, sub, **patch):
     return " ".join(report["errors"])
 
 
+def _blocks():
+    """Two separate superstructure blocks on the deck, the aft one with a stack on it."""
+    box = lambda a, f, h, on: {"x_aft_m": a, "x_fwd_m": f, "width_m": 4.0, "height_m": h,
+                               "color": [0.9, 0.9, 0.9], **({} if on is None else {"on_tier": on})}
+    return [box(1.0, 6.0, 2.4, None), box(1.5, 4.0, 2.0, None), box(-7.0, -2.0, 1.8, 0)]
+
+
+def test_custom_separate_blocks_and_fore_and_aft_funnels(tmp_path):
+    spec = catalog("custom")
+    spec["params"].update({"tiers": _blocks(), "funnel": True, "funnel_x_m": [-4.5, 2.5],
+                           "funnel_height_m": 1.5, "mast_x_m": 5.0})
+    proc, report, parts = run_build(spec, tmp_path)
+    assert report["ok"], report["errors"]
+    assert report["warnings"] == [], report["warnings"]
+    o = measure(tmp_path / "model.glb")["objects"]
+    t1, t2, aft = (o[f"Superstructure__Tier_{k}"] for k in (1, 2, 3))
+    deck = o["Deck__Main"]
+    assert t2["world"][2] == pytest.approx(t1["max"][2], abs=0.01)
+    assert aft["world"][2] <= deck["max"][2] + 0.01          # on the deck, not on tier 2
+    assert aft["max"][0] < t1["min"][0] - 2                  # a real gap between the blocks
+    paths = {p["path"]: p for p in parts}
+    assert paths["Superstructure__Tier_3"]["parent"] == paths["Superstructure__Tier_1"]["parent"]
+    assert "Funnel__Main" not in paths
+    # each stack stands on the highest roof under it, the forward one named Fwd
+    assert o["Funnel__Fwd"]["world"][0] == pytest.approx(2.5, abs=0.01)
+    assert o["Funnel__Fwd"]["world"][2] == pytest.approx(t2["max"][2], abs=0.01)
+    assert o["Funnel__Aft"]["world"][2] == pytest.approx(aft["max"][2], abs=0.01)
+
+
+def test_custom_rejects_a_tier_standing_on_a_later_one(tmp_path):
+    tiers = _blocks()
+    tiers[1]["on_tier"] = 3
+    assert "tiers[2].on_tier" in _bad(tmp_path, "on", tiers=tiers)
+
+
+def _gltf(path):
+    """The JSON chunk of a GLB."""
+    raw = Path(path).read_bytes()
+    n = int.from_bytes(raw[12:16], "little")
+    return json.loads(raw[20:20 + n])
+
+
+def test_custom_hull_number_and_weathered_paint(tmp_path):
+    spec = catalog("custom")
+    spec["params"].update({"hull_number": "82", "hull_number_x_m": 4.0, "hull_number_height_m": 0.6,
+                           "paint_weathering": 0.6})
+    proc, report, parts = run_build(spec, tmp_path)
+    assert report["ok"], report["errors"]
+    assert report["warnings"] == [], report["warnings"]
+    m = measure(tmp_path / "model.glb")["objects"]
+    num, hull = m["Hull__Number"], m["Hull__Main"]
+    assert num["min"][1] < 0 < num["max"][1]                       # both sides
+    assert (num["min"][0] + num["max"][0]) / 2 == pytest.approx(4.0, abs=0.1)
+    assert num["max"][2] - num["min"][2] == pytest.approx(0.6, abs=0.1)
+    assert 0 < num["min"][2] and num["max"][2] < hull["max"][2]
+    assert num["max"][1] <= hull["max"][1] + 0.1
+    g = _gltf(tmp_path / "model.glb")
+    textured = {x["name"] for x in g["materials"]
+                if "baseColorTexture" in x.get("pbrMetallicRoughness", {})}
+    assert g["images"] and any("superstructure" in n for n in textured), textured
+    for mesh in g["meshes"]:
+        for prim in mesh["primitives"]:
+            if g["materials"][prim["material"]]["name"] in textured:
+                assert "TEXCOORD_0" in prim["attributes"], mesh["name"]
+
+
+BURIED = r"""
+import bpy, sys
+from mathutils import Vector
+bpy.ops.object.select_all(action="SELECT"); bpy.ops.object.delete()
+bpy.ops.import_scene.gltf(filepath=sys.argv[sys.argv.index("--") + 1])
+bpy.context.view_layer.update()
+num, hull = bpy.data.objects["Hull__Number"], bpy.data.objects["Hull__Main"]
+buried = total = 0
+mw, inv = num.matrix_world, hull.matrix_world.inverted()
+num.data.calc_loop_triangles()
+for tri in num.data.loop_triangles:
+    a, b, c = (mw @ num.data.vertices[i].co for i in tri.vertices)
+    for wa, wb in ((1/3, 1/3), (0.8, 0.1), (0.1, 0.8), (0.1, 0.1), (0.45, 0.45), (0.1, 0.45)):
+        p = a * wa + b * wb + c * (1 - wa - wb)
+        s = 1 if p.y > 0 else -1
+        start = Vector((p.x, s * 100, p.z))
+        hit, loc, _, _ = hull.ray_cast(inv @ start, (inv.to_3x3() @ Vector((0, -s, 0))))
+        total += 1
+        if hit and s * (hull.matrix_world @ loc).y > s * p.y - 0.005:
+            buried += 1
+print("BURIED", buried, total)
+inward = sum(1 for f in num.data.polygons
+             if (mw.to_3x3() @ f.normal).y * (mw @ f.center).y <= 0)
+print("INWARD", inward, len(num.data.polygons))
+"""
+
+
+def test_custom_hull_number_faces_out_on_top_of_the_plating(tmp_path):
+    spec = catalog("custom")
+    spec["params"].update({"loa_m": 155.0, "beam_m": 20.5, "depth_m": 12.3, "draught_m": 6.5,
+                           "bow_form": "flared", "sheer_fwd_m": 3.5, "tiers": [],
+                           "mast": False, "radar": False, "radar_arch": False,
+                           "funnel": False, "hull_number": "82", "hull_number_x_m": 56.0,
+                           "hull_number_height_m": 3.2})
+    proc, report, parts = run_build(spec, tmp_path)
+    assert report["ok"], report["errors"]
+    script = tmp_path / "_buried.py"
+    script.write_text(BURIED)
+    out = subprocess.run([BLENDER, "-b", "--factory-startup", "--python", str(script), "--",
+                          str(tmp_path / "model.glb")], capture_output=True, text=True, timeout=180).stdout
+    buried, total = map(int, out.split("BURIED")[1].split()[:2])
+    assert total > 100 and buried == 0, f"{buried} of {total} points are under the plating"
+    inward, faces = map(int, out.split("INWARD")[1].split()[:2])
+    assert inward == 0, f"{inward} of {faces} faces point into the hull, so viewers hide them"
+
+
+def test_custom_without_paint_or_number_has_neither(tmp_path):
+    proc, report, parts = run_build(catalog("custom"), tmp_path)
+    assert report["ok"], report["errors"]
+    assert not _gltf(tmp_path / "model.glb").get("images")
+    assert "Hull__Number" not in {p["path"] for p in parts}
+
+
+def test_custom_rejects_a_hull_number_it_cannot_paint(tmp_path):
+    assert "hull_number" in _bad(tmp_path, "num", hull_number="8*2")
+
+
 def test_custom_rejects_nonsense(tmp_path):
     assert "loa_m" in _bad(tmp_path, "neg", loa_m=-20)
     tier = dict(catalog("custom")["params"]["tiers"][0], width_m=9.0)   # beam is 6 m
@@ -617,3 +742,155 @@ def test_container_ship_with_an_empty_deck_builds(tmp_path):
     proc, report, parts = run_build(spec, tmp_path)
     assert report["ok"], report["errors"]
     assert not [p for p in parts if p["path"].startswith("Cargo__")]
+
+
+def _warship(**more):
+    return {"loa_m": 150.0, "beam_m": 20.0, "depth_m": 12.0, "draught_m": 6.0, "bow_form": "flared",
+            "sheer_fwd_m": 3.0, "sheer_aft_m": 0.0, "tiers": [], "mast": False, "radar": False,
+            "radar_arch": False, "funnel": False, **more}
+
+
+HEIGHTS = r"""
+import bpy, json, sys
+from mathutils import Vector
+args = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.object.select_all(action="SELECT"); bpy.ops.object.delete()
+bpy.ops.import_scene.gltf(filepath=args[0])
+bpy.context.view_layer.update()
+ob = bpy.data.objects[args[1]]
+inv = ob.matrix_world.inverted()
+out = []
+for x in json.loads(args[2]):
+    x, y = x if isinstance(x, list) else (x, 0.3)
+    hit, loc, _, _ = ob.ray_cast(inv @ Vector((x, y, 100)), inv.to_3x3() @ Vector((0, 0, -1)))
+    out.append((ob.matrix_world @ loc).z if hit else None)
+print("HEIGHTS", json.dumps(out))
+"""
+
+
+def _heights(glb, name, xs):
+    """The top of one object at several x positions, just off the centreline."""
+    script = glb.parent / "_heights.py"
+    script.write_text(HEIGHTS)
+    out = subprocess.run([BLENDER, "-b", "--factory-startup", "--python", str(script), "--",
+                          str(glb), name, json.dumps(xs)],
+                         capture_output=True, text=True, timeout=180).stdout
+    return json.loads(out.split("HEIGHTS")[1].splitlines()[0])
+
+
+def _built(tmp_path, **params):
+    spec = catalog("custom")
+    spec["params"].update(params)
+    proc, report, parts = run_build(spec, tmp_path)
+    assert report["ok"], report["errors"]
+    assert report["warnings"] == [], report["warnings"]
+    return measure(tmp_path / "model.glb")["objects"]
+
+
+def test_custom_sonar_dome_hangs_below_the_keel_under_the_bow(tmp_path):
+    o = _built(tmp_path, **_warship(sonar_dome_m=2.5))
+    dome, hull = o["Hull__Sonar_Dome"], o["Hull__Main"]
+    assert dome["min"][2] == pytest.approx(-8.5, abs=0.1)      # draught 6 + 2.5
+    assert dome["max"][2] > -6.0                                # joined to the hull, not floating
+    assert dome["min"][0] > 30 and dome["max"][0] <= hull["max"][0]
+
+
+def test_custom_stern_step_lowers_only_the_deck_aft_of_it(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    flat = _built(tmp_path / "a", **_warship())
+    stepped = _built(tmp_path / "b", **_warship(stern_step_m=2.0, stern_step_x_m=-45.0))
+    top = _heights(tmp_path / "b" / "model.glb", "Hull__Main", [-60.0, -47.0, -43.0, 0.0])
+    assert top == pytest.approx([4.0, 4.0, 6.0, 6.0], abs=0.05)
+    assert stepped["Hull__Main"]["min"] == pytest.approx(flat["Hull__Main"]["min"], abs=0.01)
+    assert stepped["Deck__Main"]["min"][2] == pytest.approx(4.0 - 0.02, abs=0.03)
+
+
+def test_custom_tripod_mast_leans_aft(tmp_path):
+    o = _built(tmp_path, **_warship(mast=True, mast_x_m=10.0, mast_height_m=20.0,
+                                    mast_style="tripod", mast_rake_deg=15.0))
+    mast = o["Mast__Main"]
+    lean = 20.0 * math.tan(math.radians(15))
+    assert mast["max"][2] == pytest.approx(mast["world"][2] + 20.0, abs=0.6)
+    assert mast["min"][0] < 10.0 - lean                          # the head is well aft of the foot
+    assert mast["max"][1] - mast["min"][1] > 6                   # yardarms and splayed legs
+
+
+def test_custom_uptake_stacks_are_broad_sloped_blocks_with_pipes(tmp_path):
+    o = _built(tmp_path, **_warship(funnel=True, funnel_x_m=[0.0], funnel_height_m=6.0,
+                                    funnel_length_m=9.0, funnel_width_m=8.0, funnel_rake_deg=0.0,
+                                    funnel_style="uptake"))
+    f = o["Funnel__Main"]
+    base = f["world"][2]
+    assert f["max"][2] > base + 6.8                              # pipes stand above the block
+    assert f["max"][1] - f["min"][1] == pytest.approx(8.0, abs=0.2)
+    assert f["verts"] > 100                                       # louvre panels and pipes
+
+
+def test_custom_chamfered_tier_has_flat_45_degree_front_corners(tmp_path):
+    tier = {"x_aft_m": 0.0, "x_fwd_m": 20.0, "width_m": 12.0, "height_m": 4.0, "chamfer_m": 3.0,
+            "chamfer_aft_m": 3.0, "on_tier": 0}
+    _built(tmp_path, **_warship(tiers=[tier]))
+    top = _heights(tmp_path / "model.glb", "Superstructure__Tier_1",
+                   [[18.0, 4.5], [18.0, 5.4], [18.0, -5.4], [19.5, 2.0], [10.0, 5.8],
+                    [2.0, 4.5], [1.0, 5.4]])
+    assert [h is not None for h in top] == [True, False, False, True, True, True, False]
+
+
+def test_custom_tripod_mast_has_wide_yards(tmp_path):
+    o = _built(tmp_path, **_warship(mast=True, mast_x_m=10.0, mast_height_m=24.0,
+                                    mast_style="tripod"))
+    mast = o["Mast__Main"]
+    assert mast["max"][1] - mast["min"][1] == pytest.approx(12.0, abs=0.8)   # half the height
+
+
+AHEAD = r"""
+import bpy, json, sys
+from mathutils import Vector
+args = sys.argv[sys.argv.index("--") + 1:]
+bpy.ops.object.select_all(action="SELECT"); bpy.ops.object.delete()
+bpy.ops.import_scene.gltf(filepath=args[0])
+bpy.context.view_layer.update()
+ob = bpy.data.objects[args[1]]
+inv = ob.matrix_world.inverted()
+out = [ob.ray_cast(inv @ Vector((100, y, z)), inv.to_3x3() @ Vector((-1, 0, 0)))[0]
+       for y, z in json.loads(args[2])]
+print("HITS", json.dumps(out))
+"""
+
+
+def _hits_from_ahead(glb, name, points):
+    """Whether a ray from dead ahead meets one object at each (y, z)."""
+    script = glb.parent / "_ahead.py"
+    script.write_text(AHEAD)
+    out = subprocess.run([BLENDER, "-b", "--factory-startup", "--python", str(script), "--",
+                          str(glb), name, json.dumps(points)],
+                         capture_output=True, text=True, timeout=180).stdout
+    return json.loads(out.split("HITS")[1].splitlines()[0])
+
+
+def test_custom_tripod_mast_yards_are_open_lattice(tmp_path):
+    o = _built(tmp_path, **_warship(mast=True, mast_x_m=10.0, mast_height_m=24.0,
+                                    mast_style="tripod"))
+    zb = 6.0                                    # the deck: depth 12 less draught 6, no tiers
+    yard, depth = zb + 12.0, 0.84                                # at half height, 0.035 h deep
+    glb = tmp_path / "model.glb"
+    assert _hits_from_ahead(glb, "Mast__Main", [[4.5, yard], [4.5, yard - depth]]) == [True, True]
+    between = _hits_from_ahead(glb, "Mast__Main",
+                               [[3.8 + 0.1 * i, yard - depth / 2] for i in range(20)])
+    assert any(between) and between.count(False) >= 4            # struts with air between them
+    assert o["Mast__Main"]["max"][2] == pytest.approx(zb + 24.0, abs=0.2)   # topmast
+
+
+@pytest.mark.parametrize("patch,says", [
+    ({"tiers": [{"x_aft_m": 0, "x_fwd_m": 20, "width_m": 12, "height_m": 4, "chamfer_m": 7}]},
+     "chamfer_m"),
+    ({"tiers": [{"x_aft_m": 0, "x_fwd_m": 20, "width_m": 12, "height_m": 4, "chamfer_m": 2,
+                 "round": 0.5}]}, "chamfer_m"),
+    ({"stern_step_m": 5.9}, "stern_step_m"),
+    ({"sonar_dome_m": -1}, "sonar_dome_m"),
+    ({"mast_style": "lattice"}, "mast_style"),
+    ({"funnel_style": "square"}, "funnel_style"),
+])
+def test_custom_rejects_bad_shape_params(tmp_path, patch, says):
+    assert says in _bad(tmp_path, "shape", **_warship(**patch))

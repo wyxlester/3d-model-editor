@@ -9,6 +9,8 @@ approved against research that has since changed) are unit-tested without a serv
 """
 from __future__ import annotations
 
+import re
+
 import copy
 from typing import Any
 
@@ -20,10 +22,11 @@ STERN_FORMS = ["transom", "cruiser", "swim_platform", "open"]
 HULL_KEYS = ("loa_m", "beam_m", "depth_m", "draught_m")
 PLAN_SPEC_KEYS = {"schema", "type", "id", "name", "params", "meta", "overrides", "joint_limits", "custom_ops"}
 TOL = 1e-6
+HULL_NUMBER = re.compile(r"[A-Za-z0-9 \-]{1,8}")  # what blender/ships/paint.py can letter
 # Tier fields blender/ships/custom.py accepts (its TIER_KEYS); it refuses anything else, so the
 # plan is refused here first, while the user can still read why.
 TIER_FIELDS = {"x_aft_m", "x_fwd_m", "width_m", "height_m", "setback_m", "rake_deg", "round",
-               "overhang_m", "overhang_aft_m", "open", "color", "windows"}
+               "overhang_m", "overhang_aft_m", "open", "color", "windows", "on_tier"}
 
 # Short vessel words, most specific first, for naming a project from its brief.
 VESSEL_WORDS = [
@@ -125,14 +128,14 @@ def validate_custom_params(params: dict, docs: dict, known: set[str] | None) -> 
             errs.append("params.tiers must be a list of tier objects with x_aft_m, x_fwd_m, width_m, height_m")
             continue
         fdocs = _field_docs(_doc(docs, key))
-        below: dict | None = None
+        spans: list[tuple[float, float] | None] = []  # (aft, fwd) of each tier so far, None if unreadable
         for i, t in enumerate(tiers):
             w = f"params.{key}[{i}]"
             nums = {f: t.get(f) for f in ("x_aft_m", "x_fwd_m", "width_m", "height_m")}
             bad = [f for f, v in nums.items() if not _num(v)]
             if bad:
                 errs.append(f"{w} needs numbers for {bad}")
-                below = None
+                spans.append(None)
                 continue
             aft, fwd, width, height = (float(nums[f]) for f in ("x_aft_m", "x_fwd_m", "width_m", "height_m"))
             extra = sorted(set(t) - TIER_FIELDS)
@@ -159,18 +162,33 @@ def validate_custom_params(params: dict, docs: dict, known: set[str] | None) -> 
                 errs.append(f"{w}: rake_deg must be a number of degrees between -30 and 75")
             if "color" in t and t["color"] is not None and not _rgb(t["color"]):
                 errs.append(f"{w}: color must be [r,g,b] with each value 0..1")
-            if below is not None:
+            on = t.get("on_tier", i)  # tiers are numbered from 1; 0 is the main deck
+            if isinstance(on, bool) or not isinstance(on, int) or not 0 <= on <= i:
+                errs.append(f"{w}: on_tier must be 0 (the main deck) or the number of an earlier tier "
+                            f"(1..{i}), got {on!r}")
+            elif on and spans[on - 1] is not None:
                 # Overhangs are allowed (a bridge deck over the side decks, a sun deck over the
                 # cockpit); a tier with nothing under it is not.
-                if fwd <= below["x_aft_m"] or aft >= below["x_fwd_m"]:
-                    errs.append(f"{w} does not sit on the tier below it (x {aft}..{fwd} vs "
-                                f"{below['x_aft_m']}..{below['x_fwd_m']}); tiers stack from the deck up")
-            below = {"x_aft_m": aft, "x_fwd_m": fwd}
+                under_aft, under_fwd = spans[on - 1]
+                if fwd <= under_aft or aft >= under_fwd:
+                    errs.append(f"{w} does not sit on tier {on} (x {aft}..{fwd} vs {under_aft}..{under_fwd}); "
+                                "set on_tier to the tier it stands on, or 0 for the main deck")
+            spans.append((aft, fwd))
 
-    for key in ("mast_x_m", "arch_x_m", "funnel_x_m", "helm_x_m"):  # positions along the hull
+    number = params.get("hull_number")
+    if number not in (None, "") and not (isinstance(number, str) and HULL_NUMBER.fullmatch(number)):
+        errs.append(f"params.hull_number may use A-Z, 0-9, space and '-', up to 8 characters, got {number!r}")
+    funnels = params.get("funnel_x_m")
+    if isinstance(funnels, list):
+        if not 1 <= len(funnels) <= 4 or not all(_num(v) for v in funnels):
+            errs.append(f"params.funnel_x_m must be a number, or a list of 1 to 4 numbers, got {funnels!r}")
+            funnels = []
+    for key in ("mast_x_m", "arch_x_m", "funnel_x_m", "helm_x_m", "hull_number_x_m", "stern_step_x_m"):  # positions along the hull
         v = params.get(key)
-        if _num(v) and abs(v) > loa / 2 + TOL:
-            errs.append(f"params.{key} {v} is off the hull ({-loa / 2:g}..{loa / 2:g} m)")
+        values = funnels if key == "funnel_x_m" and isinstance(v, list) else [v]
+        for x in values:
+            if _num(x) and abs(x) > loa / 2 + TOL:
+                errs.append(f"params.{key} {x} is off the hull ({-loa / 2:g}..{loa / 2:g} m)")
     return errs
 
 

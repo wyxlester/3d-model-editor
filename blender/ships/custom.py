@@ -10,7 +10,8 @@ Anything no param covers (fly-bridge furniture, cranes, guns, davits) is an AI c
 Frame: metres, +X bow, +Y port, +Z up, origin on the waterline at the middle of the length
 overall. Every overhang (swim platform, fender, outboards, a RHIB tube's tails) is inside
 ``loa_m``; the hull itself is shortened to make room. ``beam_m`` is the breadth overall,
-fenders included. The keel sits at minus ``draught_m`` and nothing goes below it.
+fenders included. The keel sits at minus ``draught_m`` and nothing goes below it except a bow
+``sonar_dome_m``.
 
 Knobs are documented in catalog/ships/custom.json ("param_docs"); ``validate`` raises a
 ValueError naming the param for anything nonsensical.
@@ -18,13 +19,17 @@ ValueError naming the param for anything nonsensical.
 
 import math
 
+import bpy
 from mathutils import Matrix, Vector
 
+from . import paint
 from ._hull import smooth
 
 TRI_BUDGET = 150_000
 BOW_FORMS = ("plumb", "raked", "flared", "bulbous", "axe")
 STERN_FORMS = ("transom", "cruiser", "swim_platform", "open")
+MAST_STYLES = ("pole", "tripod")
+FUNNEL_STYLES = ("plain", "uptake")
 PROPULSION = ("shaft", "azimuth", "outboard", "waterjet", "none")
 STRAIT_TYPES = ("container", "tanker", "bunker_tanker", "bulker", "general_cargo", "ferry", "tug",
                 "patrol", "frigate", "usv", "fishing", "pilot")
@@ -34,7 +39,9 @@ N_ABOVE = 8    # section points from the deck edge down to the boot top, inclusi
 N_BELOW = 14   # section points below the waterline, down to the keel
 DECK_T = 0.02  # the deck plate's top above the sheer line, metres
 TIER_KEYS = {"x_aft_m", "x_fwd_m", "width_m", "height_m", "setback_m", "rake_deg", "round",
-             "overhang_m", "overhang_aft_m", "open", "color", "windows"}
+             "overhang_m", "overhang_aft_m", "open", "color", "windows", "chamfer_m",
+             "chamfer_aft_m",
+             "on_tier"}
 WINDOW_KEYS = {"color", "bottom_m", "height_m", "aft", "aft_inset_m"}
 HULL_WINDOW_KEYS = {"x_aft_m", "x_fwd_m", "z_m", "height_m", "color"}
 
@@ -127,12 +134,37 @@ def validate(p):
     q["arch_height_m"] = _num(p["arch_height_m"], "arch_height_m", 0.3, 10)
     q["arch_width_m"] = _num(p["arch_width_m"], "arch_width_m", 0.3, B)
     q["arch_rake_deg"] = _num(p["arch_rake_deg"], "arch_rake_deg", -10, 45)
+    q["sonar_dome_m"] = _num(p["sonar_dome_m"], "sonar_dome_m", 0, 0.8 * D)
+    q["stern_step_m"] = _num(p["stern_step_m"], "stern_step_m", 0, 6)
+    if q["stern_step_m"] and q["stern_step_m"] > F - q["boot_top_m"] - 0.3:
+        raise ValueError(f"stern_step_m {q['stern_step_m']} leaves too little freeboard aft "
+                         f"(at most {F - q['boot_top_m'] - 0.3:.2f} m here)")
+    q["stern_step_x_m"] = _opt_num(p["stern_step_x_m"], "stern_step_x_m", -0.45 * L, 0.2 * L)
+    q["mast_style"] = _choice(p["mast_style"], "mast_style", MAST_STYLES)
+    q["mast_rake_deg"] = _num(p["mast_rake_deg"], "mast_rake_deg", 0, 30)
+    q["funnel_style"] = _choice(p["funnel_style"], "funnel_style", FUNNEL_STYLES)
     q["funnel_count"] = int(_num(p["funnel_count"], "funnel_count", 1, 2))
-    q["funnel_x_m"] = _opt_num(p["funnel_x_m"], "funnel_x_m", -L / 2, L / 2)
+    xf = p["funnel_x_m"]
+    if isinstance(xf, list):
+        if not 1 <= len(xf) <= 4:
+            raise ValueError(f"funnel_x_m as a list needs 1 to 4 positions, got {len(xf)}")
+        q["funnel_x_m"] = [_num(v, f"funnel_x_m[{i}]", -L / 2, L / 2)
+                           for i, v in enumerate(xf, start=1)]
+    else:
+        q["funnel_x_m"] = _opt_num(xf, "funnel_x_m", -L / 2, L / 2)
     q["funnel_height_m"] = _num(p["funnel_height_m"], "funnel_height_m", 0.3, 40)
     q["funnel_length_m"] = _num(p["funnel_length_m"], "funnel_length_m", 0.2, 0.3 * L)
     q["funnel_width_m"] = _num(p["funnel_width_m"], "funnel_width_m", 0.2, 0.6 * B)
     q["funnel_rake_deg"] = _num(p["funnel_rake_deg"], "funnel_rake_deg", 0, 30)
+    text = p["hull_number"] if p["hull_number"] is not None else ""
+    if not isinstance(text, str) or len(text) > paint.MAX_CHARS or set(text.upper()) - set(paint.CHARS):
+        raise ValueError(f"hull_number may use A-Z, 0-9, space and '-', up to {paint.MAX_CHARS} "
+                         f"characters, got {text!r}")
+    q["hull_number"] = text.upper().strip()
+    q["hull_number_x_m"] = _opt_num(p["hull_number_x_m"], "hull_number_x_m", -L / 2, L / 2)
+    q["hull_number_height_m"] = _opt_num(p["hull_number_height_m"], "hull_number_height_m", 0.2, 8)
+    q["hull_number_color"] = _rgb(p["hull_number_color"], "hull_number_color")
+    q["paint_weathering"] = _num(p["paint_weathering"], "paint_weathering", 0, 1)
     q["propulsion"] = _choice(p["propulsion"], "propulsion", PROPULSION)
     q["engines"] = int(_num(p["engines"], "engines", 1, 4))
     if p.get("strait_type") is not None:
@@ -176,12 +208,26 @@ def validate(p):
              "round": _num(t.get("round", 0.0), f"{what}.round", 0, 1),
              "overhang_m": _num(t.get("overhang_m", 0.0), f"{what}.overhang_m", 0, 3),
              "overhang_aft_m": _num(t.get("overhang_aft_m", 0.0), f"{what}.overhang_aft_m", 0, 8),
+             "chamfer_m": _num(t.get("chamfer_m", 0.0), f"{what}.chamfer_m", 0, None),
+             "chamfer_aft_m": _num(t.get("chamfer_aft_m", 0.0), f"{what}.chamfer_aft_m", 0, None),
              "open": bool(t.get("open", False)),
              "color": _rgb(t.get("color", (0.95, 0.95, 0.95)), f"{what}.color"),
              "windows": []}
+        on = t.get("on_tier", i - 1)
+        if isinstance(on, bool) or not isinstance(on, int) or not 0 <= on < i:
+            raise ValueError(f"{what}.on_tier must be 0 (the main deck) or the number of an earlier "
+                             f"tier (1..{i - 1}), got {on!r}")
+        d["on_tier"] = on
         length = d["x_fwd_m"] - d["x_aft_m"]
         if length < 0.4:
             raise ValueError(f"{what}: x_fwd_m must be at least 0.4 m forward of x_aft_m")
+        ca = d["chamfer_aft_m"]
+        if ca and ca > min(d["width_m"] / 2 - 0.1, length - d["chamfer_m"] - 0.3):
+            raise ValueError(f"{what}.chamfer_aft_m {ca} is too large for this tier")
+        limit = min(d["width_m"] / 2 - 0.1, length - 0.2)
+        if d["chamfer_m"] and (d["chamfer_m"] > limit or d["round"]):
+            raise ValueError(f"{what}.chamfer_m {d['chamfer_m']} needs round 0 and at most "
+                             f"{limit:.2f} m here")
         if d["width_m"] > B:
             raise ValueError(f"{what}.width_m {d['width_m']} is wider than the beam ({B} m)")
         top_w = d["width_m"] - 2 * d["setback_m"]
@@ -263,6 +309,11 @@ class CustomForm:
         self.T = p["draught_m"]
         self.F = p["depth_m"] - p["draught_m"]
         self.bow, self.stern = p["bow_form"], p["stern_form"]
+        self.step_m = p["stern_step_m"]
+        self.step_xi = None
+        if self.step_m:
+            x_s = p["stern_step_x_m"] if p["stern_step_x_m"] is not None else -0.32 * Lh
+            self.step_xi = max(-0.9, min(0.4, (x_s - x0) / (Lh / 2)))
         f = p["fullness"]
         self.fwd0 = 0.05 + 0.35 * f
         self.aft0 = -0.3 - 0.25 * f
@@ -278,8 +329,11 @@ class CustomForm:
     # -- profile -------------------------------------------------------------------------------
     def deck_z(self, xi):
         p = self.p
-        return (self.F + p["sheer_fwd_m"] * smooth(0.0, 1.0, xi) ** 1.3
-                + p["sheer_aft_m"] * smooth(0.0, 1.0, -xi) ** 1.5)
+        z = (self.F + p["sheer_fwd_m"] * smooth(0.0, 1.0, xi) ** 1.3
+             + p["sheer_aft_m"] * smooth(0.0, 1.0, -xi) ** 1.5)
+        if self.step_xi is not None and xi < self.step_xi:
+            z -= self.step_m
+        return z
 
     def keel_z(self, xi):
         T = self.T
@@ -387,7 +441,9 @@ class CustomForm:
     def sections(self, n=84):
         t = [i / n for i in range(n + 1)]
         xis = sorted(set([round(-1 + 2 * (0.5 - 0.5 * math.cos(math.pi * u)), 5) for u in t]
-                         + [0.995, -0.995]))
+                         + [0.995, -0.995]
+                         + ([] if self.step_xi is None else      # both edges of the step
+                            [round(self.step_xi - 2e-4, 5), round(self.step_xi + 2e-4, 5)])))
         return [[(self.x_of(xi, z), y, z) for y, z in self.section_yz(xi)] for xi in xis]
 
     # -- queries -------------------------------------------------------------------------------
@@ -508,11 +564,20 @@ class Tier:
         Lb = self.xf - self.xa
         R = t["round"] * min(2 * self.hw, Lb * 0.8)
         inset = t["windows"][0]["aft_inset_m"] if t["windows"] else min(0.5, 0.15 * Lb)
-        inset = min(inset, max(0.05, Lb - R - 0.05))
-        port = [(self.xa, self.hw), (self.xa + inset, self.hw)]
-        for k in range(self.N_FRONT + 1):
-            th = (math.pi / 2) * k / self.N_FRONT
-            port.append((self.xf - R + R * math.sin(th), self.hw * math.cos(th)))
+        C = t["chamfer_m"]
+        inset = min(inset, max(0.05, Lb - max(R, C) - 0.05))
+        A = t["chamfer_aft_m"]
+        if A:
+            inset = max(inset, A + 0.05)
+            port = [(self.xa, self.hw - A), (self.xa + A, self.hw), (self.xa + inset, self.hw)]
+        else:
+            port = [(self.xa, self.hw), (self.xa + inset, self.hw)]
+        if C:                       # flat front with the corners cut off at 45 degrees
+            port += [(self.xf - C, self.hw), (self.xf, self.hw - C), (self.xf, 0.0)]
+        else:
+            for k in range(self.N_FRONT + 1):
+                th = (math.pi / 2) * k / self.N_FRONT
+                port.append((self.xf - R + R * math.sin(th), self.hw * math.cos(th)))
         clipped = []
         for x, y in port:
             lim = max(0.03, form.deck_half(x) - margin)
@@ -625,6 +690,40 @@ def _overhangs(p):
     return max(aft), platform, (0.9 * d if d > 0 else 0.0), s
 
 
+def _uptake(me3d, mb, x, y, z0, h, length, width, rake, mat, dark):
+    """A broad exhaust-uptake block: sides and ends slope in to the roof, intake louvre panels
+    along both sides, a dark cap and two raked pipes standing out of it."""
+    def ring(t):                                    # the block's plan at height fraction t
+        hl = length / 2 * (1 - 0.26 * t)
+        hw = width / 2 * (1 - 0.3 * t)
+        xc = x - rake * t
+        z = z0 - 0.05 + (h + 0.05) * t
+        return [(xc + hl, y + hw, z), (xc - hl, y + hw, z), (xc - hl, y - hw, z),
+                (xc + hl, y - hw, z)]
+
+    ribbon(mb, [ring(0.0), ring(0.92)], mat)
+    ribbon(mb, [ring(0.92), ring(1.0)], dark)
+    louvre = me3d.material((0.12, 0.13, 0.14), "funnel_louvre")
+    for sg in (1, -1):
+        for t0, t1 in ((0.2, 0.44), (0.52, 0.76)):
+            for k in range(3):
+                a, b = -0.62 + 0.44 * k, -0.62 + 0.44 * k + 0.34
+                rings = []
+                for u in (a, b):
+                    pts = []
+                    for t, off in ((t0, 0.05), (t1, 0.05), (t1, -0.05), (t0, -0.05)):
+                        hl = length / 2 * (1 - 0.26 * t)
+                        hw = width / 2 * (1 - 0.3 * t)
+                        pts.append((x - rake * t + u * hl, y + sg * (hw + off),
+                                    z0 - 0.05 + (h + 0.05) * t))
+                    rings.append(pts)
+                ribbon(mb, rings, louvre)
+    r = 0.09 * width
+    for k in (1, -1):
+        xp = x - rake + k * 0.17 * length
+        mb.cylinder((xp, y, z0 + h - 0.1), (xp - 0.1 * h, y, z0 + 1.22 * h), r, dark, 12)
+
+
 def build(params, me3d):
     p = validate(params)
     L, B, T = p["loa_m"], p["beam_m"], p["draught_m"]
@@ -677,6 +776,34 @@ def build(params, me3d):
         me3d.MeshBuilder().ellipsoid((cx, 0, zc), (bl / 2, min(0.1 * Bh, 0.4 * T), 0.22 * T),
                                      boot_m, 16, 10).to_object("Hull__Bulb", pivot=(cx, 0, zc),
                                                                parent=hull)
+
+    if p["sonar_dome_m"] > 0:
+        # under the forefoot; the one part allowed below the draught, as on the real ships
+        bottom = -T - p["sonar_dome_m"]
+        rx = 0.055 * Lh
+        cx = form.x_of(0.76, -T)
+        top = form.keel_z(0.76) + 0.5
+        rz = max(0.3, (top - bottom) / 2)
+        ry = min(0.14 * Bh, rz)
+        me3d.MeshBuilder().ellipsoid((cx, 0, bottom + rz), (rx, ry, rz), boot_m, 20, 14).to_object(
+            "Hull__Sonar_Dome", pivot=(cx, 0, bottom + rz), parent=hull)
+        # a fin fairing it into the keel, so the dome does not hang free fore and aft
+        fm = me3d.MeshBuilder()
+        rings = []
+        for k in range(13):
+            u = -0.8 + 1.6 * k / 12
+            x = cx + u * rx
+            lo, hi = 0.0, 1.0                       # the station at x, found on the keel
+            for _ in range(30):
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if form.x_of(mid, form.keel_z(mid)) < x else (lo, mid)
+            half = 0.45 * ry * math.sqrt(1 - u * u)
+            z_lo = bottom + rz
+            z_hi = max(z_lo + 0.1, form.keel_z(lo) + 0.35)
+            rings.append([(x, half, z_lo), (x, -half, z_lo),
+                          (x, -0.4 * half, z_hi), (x, 0.4 * half, z_hi)])
+        ribbon(fm, rings, boot_m)
+        fm.to_object("Hull__Sonar_Fairing", pivot=(cx, 0, bottom + rz), parent=hull)
 
     if p["stern_form"] == "swim_platform":
         zp = p["swim_platform_height_m"]
@@ -779,35 +906,51 @@ def build(params, me3d):
         if hm.faces:
             hm.to_object("Hull__Windows", pivot=(0, 0, 0), parent=hull)
 
+    # -- hull number ----------------------------------------------------------------------------
+    if p["hull_number"]:
+        x_n = p["hull_number_x_m"] if p["hull_number_x_m"] is not None else 0.3 * L
+        low, high = p["boot_top_m"], form.deck_at(x_n)
+        h_n = p["hull_number_height_m"] or max(0.2, min(8.0, 0.55 * (high - low)))
+        h_n = min(h_n, 0.9 * (high - low))
+        paint.hull_number(me3d, form, p["hull_number"], x_n, (low + high) / 2, h_n,
+                          p["hull_number_color"], hull)
+
     # -- superstructure -------------------------------------------------------------------------
     margin = (t_bw if p["bulwark_m"] > 0 else 0.0) + 0.03
     tiers, objs = [], []
-    parent = hull
     for i, t in enumerate(p["tiers"], start=1):
-        if i == 1:
+        on = t["on_tier"]                       # 0 = on the main deck, else on that tier's roof
+        parent = objs[on - 1] if on else hull
+        if not on:
             xs = [t["x_aft_m"] + (t["x_fwd_m"] - t["x_aft_m"]) * k / 12 for k in range(13)]
             decks = [form.deck_at(x) for x in xs]
             z0, skirt = max(decks) + DECK_T, min(decks) - 0.05
         else:
-            z0, skirt = tiers[-1].z1, None
+            z0, skirt = tiers[on - 1].z1, None
         tier = Tier(t, z0, form, margin)
         ob = tier.build(me3d, f"Superstructure__Tier_{i}", parent, skirt_to=skirt)
         tiers.append(tier)
         objs.append(ob)
-        parent = ob
 
     def support(x):
         """The highest tier whose roof spans x, as (z, object, tier) - else the deck."""
-        for tier, ob in reversed(list(zip(tiers, objs))):
-            if tier.covers(x) and not tier.t["open"]:
-                return tier.z1, ob, tier
+        under = [(tier.z1, k, ob, tier) for k, (tier, ob) in enumerate(zip(tiers, objs))
+                 if tier.covers(x) and not tier.t["open"]]
+        if under:
+            z, _, ob, tier = max(under, key=lambda u: u[:2])
+            return z, ob, tier
         return form.deck_at(x) + DECK_T, deck, None
+
+    def highest(min_h=0.0):
+        """Number (1-based) of the highest closed tier at least min_h tall, else 0."""
+        closed = [(t.z1, k) for k, t in enumerate(tiers, start=1)
+                  if not t.t["open"] and t.h >= min_h]
+        return max(closed)[1] if closed else 0
 
     # -- helm, lights ---------------------------------------------------------------------------
     k = p["helm_tier"]
     if k < 0:
-        closed = [i for i, t in enumerate(tiers, start=1) if not t.t["open"] and t.h >= 1.0]
-        k = closed[-1] if closed else 0
+        k = highest(1.0)
     if k >= 1:
         ht, hob = tiers[k - 1], objs[k - 1]
         x_front_eye = ht.xa + (ht.xf - ht.xa) * (1 - 1.6 * math.tan(math.radians(ht.t["rake_deg"]))
@@ -822,7 +965,7 @@ def build(params, me3d):
         light_follow = hob
     else:
         x_h = p["helm_x_m"] if p["helm_x_m"] is not None else (
-            tiers[0].xa - 0.6 if tiers else x_st + 0.3 * (x_bow - x_st))
+            min(t.xa for t in tiers) - 0.6 if tiers else x_st + 0.3 * (x_bow - x_st))
         z_h = form.deck_at(x_h) + DECK_T
         helm_parent = deck
         if tiers:
@@ -846,8 +989,9 @@ def build(params, me3d):
     me3d.add_socket("socket_light_stern", (x_st + 0.1, 0, zs + p["bulwark_m"] + 0.4), follow=hull)
 
     # deck stations fore and aft of the first tier, when there is clear deck there
-    x_house_f = tiers[0].xf if tiers else (x_h + 0.6)
-    x_house_a = tiers[0].xa if tiers else (x_h - 0.6)
+    on_deck = [t for t in tiers if not t.t["on_tier"]]
+    x_house_f = max(t.xf for t in on_deck) if on_deck else (x_h + 0.6)
+    x_house_a = min(t.xa for t in on_deck) if on_deck else (x_h - 0.6)
     if k == 0:
         x_house_a = min(x_house_a, x_h - 0.6)
     x_fs = (x_house_f + (x_st + 0.85 * (x_bow - x_st))) / 2
@@ -860,7 +1004,7 @@ def build(params, me3d):
                          ["mooring", "lookout"], "Aft deck", yaw_deg=180.0)
 
     # -- mast, radar arch, funnel ---------------------------------------------------------------
-    top_tier = next((t for t in reversed(tiers) if not t.t["open"]), None)
+    top_tier = tiers[highest() - 1] if highest() else None
     radar_on = None
     masthead = None
     if p["radar_arch"]:
@@ -896,15 +1040,73 @@ def build(params, me3d):
         r = max(0.05, min(0.4, 0.004 * L + 0.04))
         mm = me3d.MeshBuilder()
         m_m = me3d.material(p["mast_color"], "mast")
-        mm.cylinder((x_m, 0, zbase - 0.05), (x_m, 0, zbase + h), r, m_m, 10, radius1=r * 0.55)
-        ya = max(0.4, min(0.45 * B, 0.12 * h + 0.6))
-        mm.box((x_m, 0, zbase + 0.78 * h), (r * 1.2, 2 * ya, r * 1.0), m_m)
+        lean = math.tan(math.radians(p["mast_rake_deg"]))
+
+        def at(dx, y, z):               # a point on the leaning mast: dx forward of its axis
+            return (x_m + dx - lean * (z - zbase), y, z)
+
+        tripod = p["mast_style"] == "tripod"
+        ya = max(0.4, min(0.45 * B, 0.25 * h if tripod else 0.12 * h + 0.6))
         plat_z = zbase + 0.55 * h
-        mm.box((x_m + r + 0.25, 0, plat_z), (0.6 + 2 * r, 0.6 + 2 * r, 0.06), m_m)
+        if tripod:
+            r_t = max(1.8 * r, min(0.037 * h, 0.06 * B))
+            head = zbase + 0.8 * h
+            mm.cylinder(at(0, 0, zbase - 0.05), at(0, 0, head), r_t, m_m, 12, radius1=r_t * 0.6)
+            for sg in (1, -1):          # the two after legs
+                mm.cylinder((x_m - 0.16 * h, sg * 0.11 * h, zbase - 0.05),
+                            at(-r_t * 0.5, sg * r_t * 0.5, zbase + 0.5 * h), 0.7 * r_t, m_m, 8,
+                            radius1=0.5 * r_t)
+            def platform(z, cx, px, py):            # a deck round the mast with a rail round it
+                mm.box(at(cx, 0, z), (2 * px, 2 * py, 0.2), m_m)
+                for sg in (1, -1):
+                    mm.box(at(cx, sg * py, z + 1.0), (2 * px, 0.1, 0.1), m_m)
+                    mm.box(at(cx + sg * px, 0, z + 1.0), (0.1, 2 * py, 0.1), m_m)
+                    for dx in (-px, 0, px):
+                        mm.box(at(cx + dx, sg * py, z + 0.5), (0.1, 0.1, 1.0), m_m)
+
+            def rod(a, b, rad):                    # a thin member between two (dx, y, z) points
+                mm.cylinder(at(*a), at(*b), rad, m_m, 4)
+
+            depth, thin = 0.035 * h, 0.1 * r_t
+            for frac, span in ((0.5, 2 * ya), (0.68, 1.6 * ya)):
+                z = zbase + frac * h
+                for zc in (z, z - depth):                                    # lattice yard: chords
+                    mm.box(at(0, 0, zc), (0.3 * r_t, span, 0.3 * r_t), m_m)
+                bays = 8
+                for sg in (1, -1):
+                    for k in range(bays + 1):                       # uprights and zigzag struts
+                        y = sg * 0.5 * span * k / bays
+                        rod((0, y, z - depth), (0, y, z), thin)
+                        if k < bays:
+                            y2 = sg * 0.5 * span * (k + 1) / bays
+                            rod((0, y, z - depth if k % 2 == 0 else z),
+                                (0, y2, z if k % 2 == 0 else z - depth), thin)
+                    mm.cylinder(at(0, sg * 0.4 * r_t, z - 0.12 * h),
+                                at(0, sg * 0.32 * span, z - depth), 0.25 * r_t, m_m, 6)  # brace
+                    for u, tall in ((0.5, 0.09), (0.4, 0.04), (0.3, 0.07), (0.17, 0.03)):  # aerials
+                        rod((0, sg * u * span, z), (0, sg * u * span, z + tall * h), thin)
+                    for u in (0.44, 0.24):                               # small boxes on the yard
+                        mm.box(at(0, sg * u * span, z + 0.3 * r_t), (0.5 * r_t,) * 3, m_m)
+                    for u in (0.47, 0.34):                      # wires down to the foot of the mast
+                        rod((0, sg * u * span, z - depth), (0, sg * (0.1 + 0.25 * u) * ya,
+                                                           zbase + 0.05), 0.025)
+                platform(z + 0.15 * r_t, 0.6 * r_t, 2.6 * r_t, 0.22 * span)
+            platform(zbase + 0.25 * h, 0.8 * r_t, 3.0 * r_t, 0.3 * ya + r_t)       # the low one
+            mm.cylinder(at(0, 0, head), at(0, 0, head + 0.04 * h), 2.2 * r_t, m_m, 14)
+            dome_z = head + 0.04 * h + 1.3 * r_t
+            mm.ellipsoid(at(0, 0, dome_z), (1.3 * r_t,) * 3, (0.9, 0.9, 0.88), 14, 8)
+            rod((0, 0, dome_z), (0, 0, zbase + h), 0.25 * r_t)                       # topmast
+            mm.box(at(0, 0, zbase + h - 0.07 * h), (0.2 * r_t, 3.0 * r_t, 0.2 * r_t), m_m)
+            mm.cylinder(at(0, 0, zbase + h - 0.025 * h), at(0, 0, zbase + h), 1.0 * r_t, m_m, 10)
+            r = r_t
+        else:
+            mm.cylinder(at(0, 0, zbase - 0.05), at(0, 0, zbase + h), r, m_m, 10, radius1=r * 0.55)
+            mm.box(at(0, 0, zbase + 0.78 * h), (r * 1.2, 2 * ya, r * 1.0), m_m)
+        mm.box(at(r + 0.25, 0, plat_z), (0.6 + 2 * r, 0.6 + 2 * r, 0.06), m_m)
         mast = mm.to_object("Mast__Main", pivot=(x_m, 0, zbase), parent=sob)
-        masthead = (x_m, zbase + h + 0.12, mast)
+        masthead = (at(0, 0, zbase + h)[0], zbase + h + 0.12, mast)
         if radar_on is None:
-            radar_on = (mast, x_m + r + 0.25, plat_z + 0.03)
+            radar_on = (mast, at(r + 0.25, 0, plat_z)[0], plat_z + 0.03)
 
     if p["radar"]:
         if radar_on is None:
@@ -938,28 +1140,39 @@ def build(params, me3d):
         me3d.add_socket("socket_light_masthead_aft", (xa_, 0, za_ + 3.0), follow=aob)
 
     if p["funnel"]:
-        x_f = p["funnel_x_m"] if p["funnel_x_m"] is not None else (
-            tiers[0].xa + 0.25 * (tiers[0].xf - tiers[0].xa) if tiers else x_st + 0.35 * (x_bow - x_st))
-        zbase, sob, _ = support(x_f)
+        xs_f = p["funnel_x_m"]
+        if not isinstance(xs_f, list):
+            xs_f = [xs_f if xs_f is not None else (
+                tiers[0].xa + 0.25 * (tiers[0].xf - tiers[0].xa) if tiers
+                else x_st + 0.35 * (x_bow - x_st))]
+        xs_f = sorted(xs_f, reverse=True)       # forward first, so the names read bow to stern
+        tags = ([""] if len(xs_f) == 1 else ["Fwd", "Aft"] if len(xs_f) == 2
+                else [f"Stack_{i}" for i in range(1, len(xs_f) + 1)])
         h, fl, fw = p["funnel_height_m"], p["funnel_length_m"], p["funnel_width_m"]
         rake = h * math.tan(math.radians(p["funnel_rake_deg"]))
         f_m = me3d.material(p["funnel_color"], "funnel")
         ft_m = me3d.material(p["funnel_top_color"], "funnel_top")
         ys = [0.0] if p["funnel_count"] == 1 else [0.55 * fw + 0.1, -(0.55 * fw + 0.1)]
-        names = ["Funnel__Main"] if p["funnel_count"] == 1 else ["Funnel__Port", "Funnel__Stbd"]
-        for yc, nm in zip(ys, names):
-            fm = me3d.MeshBuilder()
+        sides = [""] if p["funnel_count"] == 1 else ["Port", "Stbd"]
+        for x_f, tag in zip(xs_f, tags):
+            zbase, sob, _ = support(x_f)
+            for yc, side in zip(ys, sides):
+                fm = me3d.MeshBuilder()
 
-            def band(za, zb_, mat):
-                ra, rb = rake * (za - zbase) / h, rake * (zb_ - zbase) / h
-                poly = [(x_f + fl / 2 - ra, za), (x_f - fl / 2 - ra, za),
-                        (x_f - fl / 2 - rb, zb_), (x_f + fl / 2 - rb, zb_)]
-                fm.prism_xz(poly, yc - fw / 2, yc + fw / 2, mat)
-            zt = zbase + h
-            cut = zt - min(0.25 * h, 0.12 * h + 0.3)
-            band(zbase - 0.05, cut, f_m)
-            band(cut, zt, ft_m)
-            fm.to_object(nm, pivot=(x_f, yc, zbase), parent=sob)
+                def band(za, zb_, mat):
+                    ra, rb = rake * (za - zbase) / h, rake * (zb_ - zbase) / h
+                    poly = [(x_f + fl / 2 - ra, za), (x_f - fl / 2 - ra, za),
+                            (x_f - fl / 2 - rb, zb_), (x_f + fl / 2 - rb, zb_)]
+                    fm.prism_xz(poly, yc - fw / 2, yc + fw / 2, mat)
+                zt = zbase + h
+                cut = zt - min(0.25 * h, 0.12 * h + 0.3)
+                if p["funnel_style"] == "uptake":
+                    _uptake(me3d, fm, x_f, yc, zbase, h, fl, fw, rake, f_m, ft_m)
+                else:
+                    band(zbase - 0.05, cut, f_m)
+                    band(cut, zt, ft_m)
+                nm = "_".join(t for t in (tag, side) if t) or "Main"
+                fm.to_object(f"Funnel__{nm}", pivot=(x_f, yc, zbase), parent=sob)
 
     # -- propulsion -----------------------------------------------------------------------------
     n = p["engines"]
@@ -1062,4 +1275,10 @@ def build(params, me3d):
     if prop_socket is None:
         prop_socket = ((x_hb + 0.08 * Lh, 0, -0.5 * T), hull)
     me3d.add_socket("socket_prop", prop_socket[0], follow=prop_socket[1])
+
+    if p["paint_weathering"] > 0:
+        painted = [(hull, True), (deck, False)] + [(ob, True) for ob in objs]
+        painted += [(ob, True) for ob in bpy.data.objects
+                    if ob.type == "MESH" and ob.name.startswith(("Funnel__", "Hull__Bulwark"))]
+        paint.weather(painted, p["paint_weathering"])
     return hull

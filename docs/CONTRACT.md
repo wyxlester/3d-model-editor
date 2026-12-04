@@ -88,7 +88,16 @@ the exit code**: Blender returns 0 even when a script raises an error, unless th
   (`loa_m`, `beam_m`, `depth_m`, `draught_m`, bow form `plumb|raked|flared|bulbous|axe`, stern form
   `transom|cruiser|swim_platform|open`, sheer and deadrise, hull/boot/deck colours, bulwark or
   rail) and a list of **superstructure tiers** `[{x_aft_m, x_fwd_m, width_m, height_m, setback?,
-  rake_deg?, color, windows?}]` stacked from the deck up, plus optional mast, funnel, radar arch.
+  rake_deg?, on_tier?, color, windows?}]` stacked from the deck up (`on_tier` = what it stands on:
+  0 the main deck, n the earlier tier n; default the one before, so separate blocks are possible),
+  plus optional mast, funnel(s) (`funnel_x_m` a number or a list of fore-and-aft positions), radar
+  arch. `hull_number` (with `hull_number_x_m`, `_height_m`, `_color`) letters both sides as part
+  `Hull__Number`; `paint_weathering` 0..1 adds generated paint textures with UVs, packed in the GLB
+  (own work only, never research photos). Silhouette options, all off by default:
+  `sonar_dome_m` (a bow dome `Hull__Sonar_Dome`, the **only** geometry allowed below minus the
+  draught; `draught_m` stays the keel figure), `stern_step_m` + `stern_step_x_m` (the main deck
+  drops aft of that point), `mast_style` `pole|tripod` + `mast_rake_deg`, tier `chamfer_m` / `chamfer_aft_m` (45 degree corners), `funnel_style`
+  `plain|uptake`.
   Everything else (fly-bridge furniture, cranes, guns, davits) is AI custom ops. A new project of
   this type is created from a prompt (and photos): `POST /api/projects` with
   `{"kind":"ship","base":"custom","name"?,"brief"?}`; its first build is a plain placeholder hull

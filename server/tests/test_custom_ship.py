@@ -198,7 +198,7 @@ def _tiers(*tiers):
     (_tiers({"x_aft_m": 4, "x_fwd_m": -2, "width_m": 5, "height_m": 2}), "at least 0.4 m aft of"),
     (_tiers({"x_aft_m": -6, "x_fwd_m": 6, "width_m": 5, "height_m": 0}), "height_m 0.0 must be 0.2..12"),
     (_tiers({"x_aft_m": -6, "x_fwd_m": 0, "width_m": 5, "height_m": 2},
-            {"x_aft_m": 1, "x_fwd_m": 5, "width_m": 4, "height_m": 2}), "does not sit on the tier below"),
+            {"x_aft_m": 1, "x_fwd_m": 5, "width_m": 4, "height_m": 2}), "does not sit on tier 1"),
     (_tiers({"x_aft_m": -6, "x_fwd_m": 6, "width_m": 4, "height_m": 2, "color": [2, 0, 0]}), "color must be"),
     (_params(loa_m=500), "loa_m=500 is outside 4..400"),
     (_params(bow_form="spoon"), "bow_form must be one of"),
@@ -210,6 +210,28 @@ def test_plan_validation_refuses_what_does_not_fit(params, says):
     current = {"schema": "me3d.ship_spec/1", "type": "custom", "id": "yacht", "name": "Yacht", "params": {}}
     default = {k: v for k, v in CUSTOM_CATALOG.items() if k not in ("description", "param_docs")}
     _, errs = plan_spec({"params": params}, current, default, CUSTOM_CATALOG["param_docs"])
+    assert any(says in e for e in errs), errs
+
+
+def test_plan_validation_accepts_separate_blocks_and_a_list_of_funnel_positions():
+    tier = lambda a, f, **more: {"x_aft_m": a, "x_fwd_m": f, "width_m": 4, "height_m": 2, **more}
+    blocks = _params(tiers=[tier(2, 7), tier(3, 6), tier(-9, -3, on_tier=0), tier(-8, -4)],
+                     funnel=True, funnel_x_m=[4, -6])
+    assert validate_custom_params(blocks, CUSTOM_CATALOG["param_docs"], None) == []
+
+
+@pytest.mark.parametrize("params,says", [
+    (_tiers({"x_aft_m": -6, "x_fwd_m": 6, "width_m": 4, "height_m": 2, "on_tier": 1}), "on_tier must be"),
+    (_tiers({"x_aft_m": 2, "x_fwd_m": 6, "width_m": 4, "height_m": 2},
+            {"x_aft_m": -9, "x_fwd_m": -3, "width_m": 4, "height_m": 2, "on_tier": 0},
+            {"x_aft_m": 3, "x_fwd_m": 5, "width_m": 3, "height_m": 2}), "does not sit on tier 2"),
+    (_params(funnel_x_m=[0, 15]), "funnel_x_m 15 is off the hull"),
+    (_params(funnel_x_m=["aft"]), "funnel_x_m must be"),
+    (_params(hull_number="8*2"), "hull_number may use"),
+    (_params(hull_number_x_m=15), "hull_number_x_m 15 is off the hull"),
+])
+def test_plan_validation_refuses_bad_blocks_and_funnels(params, says):
+    errs = validate_custom_params(params, CUSTOM_CATALOG["param_docs"], None)
     assert any(says in e for e in errs), errs
 
 
